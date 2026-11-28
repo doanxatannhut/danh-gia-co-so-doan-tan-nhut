@@ -452,9 +452,11 @@ export const PublicCheckinPage: React.FC = () => {
       <header className="youth-gradient text-white px-4 py-4 shadow-sm">
         <div className="max-w-md mx-auto flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-white/15 border border-white/20 flex items-center justify-center shrink-0">
-              <Award className="w-5 h-5 text-amber-300" />
-            </div>
+            <img
+              src="/logo-doan.png"
+              alt="Huy hiệu Đoàn TNCS Hồ Chí Minh"
+              className="w-9 h-9 object-contain shrink-0 drop-shadow-xs"
+            />
             <div>
               <div className="text-xs font-bold tracking-wider uppercase text-amber-300">
                 Tuổi trẻ Tân Nhựt

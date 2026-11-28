@@ -107,9 +107,11 @@ export const Layout: React.FC<LayoutProps> = ({
       <aside className="no-print hidden lg:flex lg:flex-col lg:w-64 shrink-0 bg-[var(--bg-surface)] border-r border-[var(--border-subtle)]">
         <div className="p-5 border-b border-[var(--border-subtle)]">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl youth-gradient text-white flex items-center justify-center shadow-sm shrink-0">
-              <Award className="w-5 h-5 text-amber-300" />
-            </div>
+            <img
+              src="/logo-doan.png"
+              alt="Huy hiệu Đoàn TNCS Hồ Chí Minh"
+              className="w-10 h-10 object-contain shrink-0 drop-shadow-xs"
+            />
             <div className="min-w-0">
               <div className="font-bold text-sm tracking-tight text-[#005baa] dark:text-sky-400 truncate">
                 TUỔI TRẺ TÂN NHỰT

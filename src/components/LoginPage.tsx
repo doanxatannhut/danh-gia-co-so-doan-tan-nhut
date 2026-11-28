@@ -36,7 +36,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
       <div className="youth-gradient text-white lg:w-5/12 p-8 lg:p-12 flex flex-col justify-between relative overflow-hidden">
         <div className="relative z-10">
           <div className="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-white/15 backdrop-blur-sm border border-white/20 text-xs font-semibold tracking-wide uppercase">
-            <Award className="w-4 h-4 text-amber-300" />
+            <img src="/logo-doan.png" alt="Huy hiệu Đoàn" className="w-6 h-6 object-contain" />
             Dashboard Tuổi trẻ Tân Nhựt
           </div>
           <h1 className="mt-6 text-2xl sm:text-3xl lg:text-4xl font-bold leading-tight">
