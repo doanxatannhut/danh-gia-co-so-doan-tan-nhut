@@ -77,11 +77,11 @@ test.after(async () => {
   fs.rmSync(tempDir, { recursive: true, force: true });
 });
 
-test('1. Clean initial state: admin + 55 official unit accounts (username=Mã đơn vị, pass=Bcda@1234) & direct login', async () => {
+test('1. Clean initial state: admin + 62 official unit accounts (username=Mã đơn vị, pass=Bcda@1234) & direct login', async () => {
   const adminCookie = await login('admin', 'admin123');
   const usersRes = await request('GET', '/api/admin/users', { cookie: adminCookie });
   assert.equal(usersRes.status, 200);
-  assert.equal(usersRes.json().users.length, 56); // 1 admin + 55 Cơ sở Đoàn
+  assert.equal(usersRes.json().users.length, 63); // 1 admin + 62 Cơ sở Đoàn
 
   // Direct Chi đoàn login with Mã đơn vị (case-insensitive) & Bcda@1234
   const ap01Cookie = await login('CD-AP01', 'Bcda@1234');
@@ -137,7 +137,7 @@ test('1. Clean initial state: admin + 55 official unit accounts (username=Mã đ
   const dashRes = await request('GET', '/api/dashboard', { cookie: adminCookie });
   assert.equal(dashRes.status, 200);
   const dash = dashRes.json();
-  assert.equal(dash.stats.totalUnits, 55);
+  assert.equal(dash.stats.totalUnits, 62);
   assert.equal(dash.points.fixedMax, 60);
   assert.equal(dash.points.supplementaryConfiguredMax, 0);
   assert.equal(dash.points.activeMaxScore, 60);
@@ -175,7 +175,7 @@ test('2. Admin creates Cơ sở Đoàn & accounts (Cán bộ Đoàn xã + Cơ s�
   const adminDash = (await request('GET', '/api/dashboard', { cookie: adminCookie })).json();
   const unitDash = (await request('GET', '/api/dashboard', { cookie: unitCookie })).json();
 
-  assert.equal(adminDash.units.length, 57);
+  assert.equal(adminDash.units.length, 64);
   assert.equal(unitDash.units.length, 1);
   assert.equal(unitDash.units[0].unit_code, 'CD-TEST1');
 

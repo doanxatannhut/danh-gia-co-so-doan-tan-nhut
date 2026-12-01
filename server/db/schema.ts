@@ -364,6 +364,10 @@ export async function initSchema(db: DbClient): Promise<void> {
     );
 
     ALTER TABLE scorecard_versions ADD COLUMN IF NOT EXISTS unit_type TEXT NOT NULL DEFAULT 'all';
+    ALTER TABLE units ADD COLUMN IF NOT EXISTS salaried_count INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE units ADD COLUMN IF NOT EXISTS unsalaried_count INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE fee_periods ADD COLUMN IF NOT EXISTS salaried_fee_amount NUMERIC(12,0) NOT NULL DEFAULT 5000;
+    ALTER TABLE fee_periods ADD COLUMN IF NOT EXISTS unsalaried_fee_amount NUMERIC(12,0) NOT NULL DEFAULT 2000;
     ALTER TABLE fee_remittances ADD COLUMN IF NOT EXISTS payer_cccd TEXT NOT NULL DEFAULT '';
     ALTER TABLE fee_remittances ADD COLUMN IF NOT EXISTS payer_cccd_date TEXT NOT NULL DEFAULT '';
     ALTER TABLE fee_receipts ADD COLUMN IF NOT EXISTS payer_cccd TEXT NOT NULL DEFAULT '';

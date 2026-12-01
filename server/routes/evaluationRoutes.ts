@@ -189,10 +189,12 @@ async function computeUnitFeeLinkStatus(db: Awaited<ReturnType<typeof getDb>>, u
     name: string;
     months_count: number;
     monthly_fee_amount: string;
+    salaried_fee_amount: string;
+    unsalaried_fee_amount: string;
     remittance_rate: string;
     apply_unit_ids: number[];
   }>(
-    `SELECT id, name, months_count, monthly_fee_amount::text, remittance_rate::text, apply_unit_ids
+    `SELECT id, name, months_count, monthly_fee_amount::text, salaried_fee_amount::text, unsalaried_fee_amount::text, remittance_rate::text, apply_unit_ids
      FROM fee_periods
      WHERE status IN ('active', 'closed')
      ORDER BY start_date DESC, id DESC`,
@@ -215,16 +217,20 @@ async function computeUnitFeeLinkStatus(db: Awaited<ReturnType<typeof getDb>>, u
     };
   }
 
-  const memRes = await db.query<{ cnt: string }>(
-    `SELECT COUNT(*)::text AS cnt FROM youth_members WHERE unit_id = $1 AND active = TRUE AND fee_exempt = FALSE`,
+  const unitRes = await db.query<{ salaried_count: number; unsalaried_count: number }>(
+    `SELECT salaried_count, unsalaried_count FROM units WHERE id = $1`,
     [unitId],
   );
-  const liableMembers = Number(memRes.rows[0]?.cnt ?? 0);
+  const salariedCount = Number(unitRes.rows[0]?.salaried_count ?? 0);
+  const unsalariedCount = Number(unitRes.rows[0]?.unsalaried_count ?? 0);
+  const liableMembers = salariedCount + unsalariedCount;
 
   let totalRemittanceDue = 0;
   let totalRemittedConfirmed = 0;
   for (const p of applicable) {
-    const totalDue = liableMembers * Number(p.monthly_fee_amount) * Number(p.months_count);
+    const salFee = Number(p.salaried_fee_amount ?? 5000);
+    const unsalFee = Number(p.unsalaried_fee_amount ?? p.monthly_fee_amount ?? 2000);
+    const totalDue = (salariedCount * salFee + unsalariedCount * unsalFee) * Number(p.months_count);
     const remDue = Math.round((totalDue * Number(p.remittance_rate)) / 100);
     totalRemittanceDue += remDue;
 

@@ -128,7 +128,7 @@ test('Dynamic QR Attendance: all 12 acceptance criteria (valid, expired, wrong s
 
   // Fetch official units list for public dropdown
   const unitsJson = (await request('GET', '/api/public/attendance/units')).json();
-  assert.equal(unitsJson.units.length, 55);
+  assert.equal(unitsJson.units.length, 62);
   const sampleUnitId = unitsJson.units[0].id;
 
   // Missing name or unit must be rejected (400)

@@ -58,8 +58,12 @@ interface FeePeriod {
   end_date: string;
   months_count: number;
   monthly_fee_amount: number;
+  salaried_fee_amount?: number;
+  unsalaried_fee_amount?: number;
   remittance_rate: number;
   member_period_fee: number;
+  salaried_period_fee?: number;
+  unsalaried_period_fee?: number;
   apply_unit_ids: number[];
   status: 'draft' | 'active' | 'closed';
   note: string;
@@ -72,6 +76,8 @@ interface FeeUnit {
   unit_type: string;
   secretary_name: string;
   member_count: number;
+  salaried_count?: number;
+  unsalaried_count?: number;
 }
 
 interface UnpaidMember {
@@ -89,9 +95,12 @@ interface UnitFeeSummary {
   unit_code: string;
   unit_name: string;
   secretary_name: string;
+  salaried_count?: number;
+  unsalaried_count?: number;
   total_members: number;
   liable_members: number;
   member_period_fee: number;
+  salaried_period_fee?: number;
   total_due: number;
   total_collected: number;
   pending_collect: number;
@@ -295,10 +304,12 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
   const [periodForm, setPeriodForm] = useState({
     name: '',
     start_date: `${new Date().getFullYear()}-01-01`,
-    end_date: `${new Date().getFullYear()}-12-31`,
-    months_count: 12,
+    end_date: `${new Date().getFullYear()}-06-30`,
+    months_count: 6,
     monthly_fee_amount: 2000,
-    remittance_rate: 33.33,
+    salaried_fee_amount: 5000,
+    unsalaried_fee_amount: 2000,
+    remittance_rate: 33.3333,
     status: 'active' as 'draft' | 'active' | 'closed',
     note: '',
   });
@@ -539,19 +550,36 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
   }
 
   async function handleUpdateMemberCount(unit: UnitFeeSummary) {
-    const raw = window.prompt(`Nhập tổng số lượng đoàn viên của ${unit.unit_name}:`, String(unit.liable_members));
-    if (raw === null) return;
-    const count = Math.floor(Number(raw));
-    if (Number.isNaN(count) || count < 0 || count > 500) {
-      notify('err', 'Số lượng đoàn viên phải là số nguyên từ 0 đến 500.');
+    const rawSal = window.prompt(
+      `Nhập số đoàn viên CÓ LƯƠNG của ${unit.unit_name}:`,
+      String(unit.salaried_count ?? 0),
+    );
+    if (rawSal === null) return;
+    const rawUnsal = window.prompt(
+      `Nhập số đoàn viên KHÔNG LƯƠNG của ${unit.unit_name}:`,
+      String(unit.unsalaried_count ?? 0),
+    );
+    if (rawUnsal === null) return;
+    const salaried_count = Math.floor(Number(rawSal));
+    const unsalaried_count = Math.floor(Number(rawUnsal));
+    if (
+      Number.isNaN(salaried_count) ||
+      salaried_count < 0 ||
+      Number.isNaN(unsalaried_count) ||
+      unsalaried_count < 0
+    ) {
+      notify('err', 'Số lượng đoàn viên phải là số nguyên >= 0.');
       return;
     }
     try {
       await apiFetch(`/api/fees/units/${unit.unit_id}/member-count`, {
         method: 'PATCH',
-        body: JSON.stringify({ member_count: count }),
+        body: JSON.stringify({ salaried_count, unsalaried_count }),
       });
-      notify('ok', `Đã cập nhật ${unit.unit_name}: ${count} đoàn viên.`);
+      notify(
+        'ok',
+        `Đã cập nhật ${unit.unit_name}: ${salaried_count} có lương, ${unsalaried_count} không lương (Tổng ${salaried_count + unsalaried_count} ĐV).`,
+      );
       await loadBase();
       await loadActiveData();
     } catch (err) {
@@ -984,7 +1012,11 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
 
               {/* 4 chỉ số gọn nhẹ của Chi đoàn */}
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                <KpiCard label="Số lượng đoàn viên" value={`${own.liable_members} ĐV`} />
+                <KpiCard
+                  label="Số lượng đoàn viên"
+                  value={`${own.liable_members} ĐV`}
+                  sub={`Có lương: ${own.salaried_count ?? 0} • Không lương: ${own.unsalaried_count ?? 0}`}
+                />
                 <KpiCard label="Số tiền cần nộp Đoàn xã" value={formatVnd(own.remittance_due)} accent="blue" />
                 <KpiCard label="Đã nộp (Đoàn xã xác nhận)" value={formatVnd(own.remitted_confirmed)} accent="emerald" />
                 <KpiCard label="Còn phải nộp" value={formatVnd(own.remaining_remit)} accent={own.remaining_remit > 0 ? 'red' : 'emerald'} />
@@ -1195,12 +1227,14 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
               onClick={() => {
                 setEditingPeriod(null);
                 setPeriodForm({
-                  name: `Đoàn phí năm ${new Date().getFullYear()}`,
+                  name: `Đoàn phí 6 tháng đầu năm ${new Date().getFullYear()}`,
                   start_date: `${new Date().getFullYear()}-01-01`,
-                  end_date: `${new Date().getFullYear()}-12-31`,
-                  months_count: 12,
+                  end_date: `${new Date().getFullYear()}-06-30`,
+                  months_count: 6,
                   monthly_fee_amount: 2000,
-                  remittance_rate: 33.33,
+                  salaried_fee_amount: 5000,
+                  unsalaried_fee_amount: 2000,
+                  remittance_rate: 33.3333,
                   status: 'active',
                   note: '',
                 });
@@ -1472,7 +1506,8 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                     <div>
                       <h3 className="font-bold text-sm">Sổ thu Đoàn phí theo từng Chi đoàn (quản lý theo số lượng đoàn viên)</h3>
                       <p className="text-xs text-[var(--text-secondary)]">
-                        Mức thu kỳ này: <strong>{formatVnd(currentPeriod?.member_period_fee ?? 0)}/đoàn viên</strong> • Bấm vào số đoàn viên để điều chỉnh nhanh số lượng.
+                        Mức thu kỳ này: <strong>Có lương {formatVnd(currentPeriod?.salaried_fee_amount ?? 5000)}/tháng</strong> •{' '}
+                        <strong>Không lương {formatVnd(currentPeriod?.unsalaried_fee_amount ?? currentPeriod?.monthly_fee_amount ?? 2000)}/tháng</strong> × {currentPeriod?.months_count ?? 6} tháng • Bấm vào số ĐV để cập nhật Có lương / Không lương.
                       </p>
                     </div>
                   </div>
@@ -1482,11 +1517,13 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                         <tr className="border-b border-[var(--border-subtle)] text-left uppercase text-[var(--text-secondary)]">
                           <th className="py-2.5 px-2.5">Mã ĐV</th>
                           <th className="py-2.5 px-2.5">Cơ sở Đoàn</th>
-                          <th className="py-2.5 px-2.5 text-center">Số lượng ĐV</th>
-                          <th className="py-2.5 px-2.5 text-right">Tổng phải thu</th>
+                          <th className="py-2.5 px-2.5 text-center">Tổng ĐV</th>
+                          <th className="py-2.5 px-2.5 text-center">Có lương</th>
+                          <th className="py-2.5 px-2.5 text-center">Không lương</th>
+                          <th className="py-2.5 px-2.5 text-right">Tổng cơ sở thu</th>
+                          <th className="py-2.5 px-2.5 text-right">Trích nộp xã</th>
                           <th className="py-2.5 px-2.5 text-right">Đã thu</th>
                           <th className="py-2.5 px-2.5 text-right">Còn thiếu</th>
-                          <th className="py-2.5 px-2.5 text-center">Hoàn thành</th>
                           <th className="py-2.5 px-2.5 text-right">Thao tác</th>
                         </tr>
                       </thead>
@@ -1506,38 +1543,35 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                                 <button
                                   type="button"
                                   onClick={() => handleUpdateMemberCount(u)}
-                                  title="Bấm để sửa số lượng đoàn viên"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--bg-subtle)] hover:bg-[#005baa]/10 hover:text-[#005baa] font-bold cursor-pointer"
+                                  title="Bấm để sửa số ĐV có lương & không lương"
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[var(--bg-subtle)] hover:bg-[#005baa]/10 hover:text-[#005baa] font-bold cursor-pointer"
                                 >
                                   <Users className="w-3 h-3" />
-                                  {u.liable_members} ĐV
+                                  {u.liable_members}
                                 </button>
                               </td>
-                              <td className="py-2 px-2.5 text-right">{formatVnd(u.total_due)}</td>
+                              <td className="py-2 px-2.5 text-center font-semibold text-[#005baa] dark:text-sky-400">
+                                {u.salaried_count ?? 0}
+                              </td>
+                              <td className="py-2 px-2.5 text-center text-[var(--text-secondary)]">
+                                {u.unsalaried_count ?? 0}
+                              </td>
+                              <td className="py-2 px-2.5 text-right font-medium">{formatVnd(u.total_due)}</td>
+                              <td className="py-2 px-2.5 text-right font-semibold text-[#005baa] dark:text-sky-400">
+                                {formatVnd(u.remittance_due)}
+                              </td>
                               <td className="py-2 px-2.5 text-right text-emerald-700 dark:text-emerald-400 font-semibold">
                                 {formatVnd(u.total_collected)}
                               </td>
                               <td className="py-2 px-2.5 text-right text-amber-700 dark:text-amber-400 font-semibold">
                                 {formatVnd(u.total_remaining_collect)}
                               </td>
-                              <td className="py-2 px-2.5 text-center">
-                                <span
-                                  className={`inline-block px-2 py-0.5 rounded-full font-semibold ${
-                                    u.completion_pct >= 100
-                                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                                      : 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300'
-                                  }`}
-                                >
-                                  {u.completion_pct}%
-                                </span>
-                              </td>
                               <td className="py-2 px-2.5 text-right whitespace-nowrap">
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    const unpaidCnt = u.unpaid_count > 0 ? u.unpaid_count : u.liable_members;
                                     setCollectUnitId(String(u.unit_id));
-                                    setCollectPaidCount(String(unpaidCnt));
+                                    setCollectPaidCount(String(u.liable_members));
                                     setCollectForm({
                                       amount: String(u.total_remaining_collect > 0 ? u.total_remaining_collect : u.total_due),
                                       collected_date: new Date().toISOString().slice(0, 10),
@@ -1830,6 +1864,8 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                                 end_date: p.end_date,
                                 months_count: p.months_count,
                                 monthly_fee_amount: p.monthly_fee_amount,
+                                salaried_fee_amount: p.salaried_fee_amount ?? 5000,
+                                unsalaried_fee_amount: p.unsalaried_fee_amount ?? p.monthly_fee_amount ?? 2000,
                                 remittance_rate: p.remittance_rate,
                                 status: p.status,
                                 note: p.note,
@@ -2367,18 +2403,37 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                   />
                 </div>
               </div>
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="font-semibold block mb-1">Mức thu/tháng (đ) *</label>
+                  <label className="font-semibold block mb-1">ĐV có lương / tháng (đ) *</label>
                   <input
                     type="number"
                     min={0}
                     required
-                    value={periodForm.monthly_fee_amount}
-                    onChange={(e) => setPeriodForm({ ...periodForm, monthly_fee_amount: Number(e.target.value) })}
+                    value={periodForm.salaried_fee_amount}
+                    onChange={(e) => setPeriodForm({ ...periodForm, salaried_fee_amount: Number(e.target.value) })}
                     className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
                   />
                 </div>
+                <div>
+                  <label className="font-semibold block mb-1">ĐV không lương / tháng (đ) *</label>
+                  <input
+                    type="number"
+                    min={0}
+                    required
+                    value={periodForm.unsalaried_fee_amount}
+                    onChange={(e) =>
+                      setPeriodForm({
+                        ...periodForm,
+                        unsalaried_fee_amount: Number(e.target.value),
+                        monthly_fee_amount: Number(e.target.value),
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="font-semibold block mb-1">Số tháng *</label>
                   <input
@@ -2392,10 +2447,10 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                   />
                 </div>
                 <div>
-                  <label className="font-semibold block mb-1">Nộp Đoàn xã (%) *</label>
+                  <label className="font-semibold block mb-1">Trích nộp Đoàn xã (%) *</label>
                   <input
                     type="number"
-                    step="0.01"
+                    step="0.0001"
                     min={0}
                     max={100}
                     required

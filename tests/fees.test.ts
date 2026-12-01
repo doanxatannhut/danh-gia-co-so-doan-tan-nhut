@@ -221,10 +221,12 @@ test('Fee Management: Full operational lifecycle + strict 3-role RBAC (Admin, CÃ
   const recRes = await request('GET', `/api/fees/reconciliation?periodId=${periodId}`, { cookie: reviewerCookie });
   assert.equal(recRes.status, 200);
   const ap01Rec = recRes.json().rows.find((r: any) => r.unit_id === ap01.id);
-  assert.equal(ap01Rec.liable_members, 7);
-  assert.equal(ap01Rec.total_due, 7 * 24000);
+  assert.equal(ap01Rec.salaried_count, 1);
+  assert.equal(ap01Rec.unsalaried_count, 12);
+  assert.equal(ap01Rec.liable_members, 13);
+  assert.equal(ap01Rec.total_due, 13 * 24000);
   assert.equal(ap01Rec.total_collected, 24000);
-  assert.equal(ap01Rec.remittance_due, Math.round((7 * 24000 * 33.33) / 100));
+  assert.equal(ap01Rec.remittance_due, Math.round((13 * 24000 * 33.33) / 100));
   assert.equal(ap01Rec.remitted_confirmed, 8000);
   assert.ok(ap01Rec.anomalies.length > 0);
 

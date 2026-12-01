@@ -87,6 +87,8 @@ interface PeriodRow {
   end_date: string;
   months_count: number;
   monthly_fee_amount: string;
+  salaried_fee_amount: string;
+  unsalaried_fee_amount: string;
   remittance_rate: string;
   apply_unit_ids: number[];
   status: 'draft' | 'active' | 'closed';
@@ -127,8 +129,12 @@ feeRouter.get('/periods', requireAuth, async (req, res) => {
     let periods = result.rows.map((p) => ({
       ...p,
       monthly_fee_amount: Number(p.monthly_fee_amount),
+      salaried_fee_amount: Number(p.salaried_fee_amount ?? 5000),
+      unsalaried_fee_amount: Number(p.unsalaried_fee_amount ?? p.monthly_fee_amount ?? 2000),
       remittance_rate: Number(p.remittance_rate),
       member_period_fee: Number(p.monthly_fee_amount) * Number(p.months_count),
+      salaried_period_fee: Number(p.salaried_fee_amount ?? 5000) * Number(p.months_count),
+      unsalaried_period_fee: Number(p.unsalaried_fee_amount ?? p.monthly_fee_amount ?? 2000) * Number(p.months_count),
       apply_unit_ids: Array.isArray(p.apply_unit_ids) ? p.apply_unit_ids : [],
     }));
     if (req.user!.role === 'unit' && req.user!.unit_id) {
@@ -147,7 +153,13 @@ feeRouter.post('/periods', requireAuth, requireRoles('admin', 'reviewer'), async
     const startDate = String(req.body?.start_date ?? '').trim();
     const endDate = String(req.body?.end_date ?? '').trim();
     const monthsCount = Math.max(1, Number(req.body?.months_count) || 1);
-    const monthlyFeeAmount = Number(req.body?.monthly_fee_amount);
+    const unsalariedFeeAmount = req.body?.unsalaried_fee_amount !== undefined
+      ? Number(req.body.unsalaried_fee_amount)
+      : Number(req.body?.monthly_fee_amount ?? 2000);
+    const salariedFeeAmount = req.body?.salaried_fee_amount !== undefined
+      ? Number(req.body.salaried_fee_amount)
+      : (req.body?.monthly_fee_amount !== undefined && req.body?.unsalaried_fee_amount === undefined ? Number(req.body.monthly_fee_amount) : 5000);
+    const monthlyFeeAmount = unsalariedFeeAmount;
     const remittanceRate = Number(req.body?.remittance_rate);
     const applyUnitIds = Array.isArray(req.body?.apply_unit_ids)
       ? req.body.apply_unit_ids.map(Number).filter((n: number) => Number.isInteger(n) && n > 0)
@@ -155,7 +167,7 @@ feeRouter.post('/periods', requireAuth, requireRoles('admin', 'reviewer'), async
     const status = ['draft', 'active', 'closed'].includes(String(req.body?.status)) ? String(req.body.status) : 'active';
     const note = String(req.body?.note ?? '').trim();
 
-    if (!name || !startDate || !endDate || Number.isNaN(monthlyFeeAmount) || monthlyFeeAmount < 0 || Number.isNaN(remittanceRate) || remittanceRate < 0 || remittanceRate > 100) {
+    if (!name || !startDate || !endDate || Number.isNaN(salariedFeeAmount) || salariedFeeAmount < 0 || Number.isNaN(unsalariedFeeAmount) || unsalariedFeeAmount < 0 || Number.isNaN(remittanceRate) || remittanceRate < 0 || remittanceRate > 100) {
       res.status(400).json({ error: 'Vui lòng nhập đầy đủ tên kỳ thu, thời gian, mức thu hợp lệ và tỷ lệ phân bổ (0–100%).' });
       return;
     }
@@ -163,9 +175,9 @@ feeRouter.post('/periods', requireAuth, requireRoles('admin', 'reviewer'), async
     const code = `DP-${startDate.slice(0, 4)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
     const db = await getDb();
     const inserted = await db.query<PeriodRow>(
-      `INSERT INTO fee_periods (code, name, start_date, end_date, months_count, monthly_fee_amount, remittance_rate, apply_unit_ids, status, note, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11) RETURNING *`,
-      [code, name, startDate, endDate, monthsCount, monthlyFeeAmount, remittanceRate, JSON.stringify(applyUnitIds), status, note, req.user!.id],
+      `INSERT INTO fee_periods (code, name, start_date, end_date, months_count, monthly_fee_amount, salaried_fee_amount, unsalaried_fee_amount, remittance_rate, apply_unit_ids, status, note, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13) RETURNING *`,
+      [code, name, startDate, endDate, monthsCount, monthlyFeeAmount, salariedFeeAmount, unsalariedFeeAmount, remittanceRate, JSON.stringify(applyUnitIds), status, note, req.user!.id],
     );
 
     await writeAuditLog({
@@ -173,13 +185,15 @@ feeRouter.post('/periods', requireAuth, requireRoles('admin', 'reviewer'), async
       action: 'CREATE_FEE_PERIOD',
       entityType: 'fee_period',
       entityId: inserted.rows[0].id,
-      summary: `Tạo kỳ thu Đoàn phí "${name}" (${formatVnd(monthlyFeeAmount)}/tháng × ${monthsCount} tháng, nộp Đoàn xã ${remittanceRate}%)`,
+      summary: `Tạo kỳ thu Đoàn phí "${name}" (Có lương ${formatVnd(salariedFeeAmount)}/th, Không lương ${formatVnd(unsalariedFeeAmount)}/th × ${monthsCount} tháng, nộp Đoàn xã ${remittanceRate}%)`,
     });
 
     res.status(201).json({
       period: {
         ...inserted.rows[0],
         monthly_fee_amount: Number(inserted.rows[0].monthly_fee_amount),
+        salaried_fee_amount: Number(inserted.rows[0].salaried_fee_amount),
+        unsalaried_fee_amount: Number(inserted.rows[0].unsalaried_fee_amount),
         remittance_rate: Number(inserted.rows[0].remittance_rate),
       },
     });
@@ -204,7 +218,13 @@ feeRouter.patch('/periods/:id', requireAuth, requireRoles('admin', 'reviewer'), 
     const startDate = String(req.body?.start_date ?? cur.start_date).trim();
     const endDate = String(req.body?.end_date ?? cur.end_date).trim();
     const monthsCount = req.body?.months_count !== undefined ? Math.max(1, Number(req.body.months_count)) : cur.months_count;
-    const monthlyFeeAmount = req.body?.monthly_fee_amount !== undefined ? Number(req.body.monthly_fee_amount) : Number(cur.monthly_fee_amount);
+    const salariedFeeAmount = req.body?.salaried_fee_amount !== undefined ? Number(req.body.salaried_fee_amount) : Number(cur.salaried_fee_amount ?? 5000);
+    const unsalariedFeeAmount = req.body?.unsalaried_fee_amount !== undefined
+      ? Number(req.body.unsalaried_fee_amount)
+      : req.body?.monthly_fee_amount !== undefined
+        ? Number(req.body.monthly_fee_amount)
+        : Number(cur.unsalaried_fee_amount ?? cur.monthly_fee_amount ?? 2000);
+    const monthlyFeeAmount = unsalariedFeeAmount;
     const remittanceRate = req.body?.remittance_rate !== undefined ? Number(req.body.remittance_rate) : Number(cur.remittance_rate);
     const applyUnitIds = Array.isArray(req.body?.apply_unit_ids)
       ? req.body.apply_unit_ids.map(Number).filter((n: number) => Number.isInteger(n) && n > 0)
@@ -215,9 +235,10 @@ feeRouter.patch('/periods/:id', requireAuth, requireRoles('admin', 'reviewer'), 
     const updated = await db.query<PeriodRow>(
       `UPDATE fee_periods
        SET name = $1, start_date = $2, end_date = $3, months_count = $4, monthly_fee_amount = $5,
-           remittance_rate = $6, apply_unit_ids = $7::jsonb, status = $8, note = $9, updated_at = NOW()
-       WHERE id = $10 RETURNING *`,
-      [name, startDate, endDate, monthsCount, monthlyFeeAmount, remittanceRate, JSON.stringify(applyUnitIds), status, note, id],
+           salaried_fee_amount = $6, unsalaried_fee_amount = $7,
+           remittance_rate = $8, apply_unit_ids = $9::jsonb, status = $10, note = $11, updated_at = NOW()
+       WHERE id = $12 RETURNING *`,
+      [name, startDate, endDate, monthsCount, monthlyFeeAmount, salariedFeeAmount, unsalariedFeeAmount, remittanceRate, JSON.stringify(applyUnitIds), status, note, id],
     );
 
     await writeAuditLog({
@@ -273,11 +294,16 @@ feeRouter.get('/units', requireAuth, async (req, res) => {
   try {
     const db = await getDb();
     if (req.user!.role === 'unit') {
-      const r = await db.query('SELECT id, code, name, unit_type, secretary_name, member_count FROM units WHERE id = $1', [req.user!.unit_id]);
+      const r = await db.query(
+        'SELECT id, code, name, unit_type, secretary_name, member_count, salaried_count, unsalaried_count FROM units WHERE id = $1',
+        [req.user!.unit_id],
+      );
       res.json({ units: r.rows });
       return;
     }
-    const r = await db.query('SELECT id, code, name, unit_type, secretary_name, member_count FROM units WHERE active = TRUE ORDER BY code ASC');
+    const r = await db.query(
+      'SELECT id, code, name, unit_type, secretary_name, member_count, salaried_count, unsalaried_count FROM units WHERE active = TRUE ORDER BY id ASC',
+    );
     res.json({ units: r.rows });
   } catch (err) {
     console.error('Fee units error:', err);
@@ -285,55 +311,47 @@ feeRouter.get('/units', requireAuth, async (req, res) => {
   }
 });
 
-// Update total member count of a Chi đoàn directly (no individual names required)
+// Update salaried & unsalaried member counts of a Chi đoàn directly (no individual names required)
 feeRouter.patch('/units/:unitId/member-count', requireAuth, requireRoles('admin', 'reviewer'), async (req, res) => {
   try {
     const unitId = Number(req.params.unitId);
-    const targetCount = Math.max(0, Math.min(500, Math.floor(Number(req.body?.member_count))));
-    if (!unitId || Number.isNaN(targetCount)) {
-      res.status(400).json({ error: 'Số lượng đoàn viên không hợp lệ (0–500).' });
+    const salaried = req.body?.salaried_count !== undefined ? Math.max(0, Math.min(5000, Math.floor(Number(req.body.salaried_count)))) : null;
+    const unsalaried = req.body?.unsalaried_count !== undefined ? Math.max(0, Math.min(5000, Math.floor(Number(req.body.unsalaried_count)))) : null;
+    const fallbackTotal = req.body?.member_count !== undefined ? Math.max(0, Math.min(5000, Math.floor(Number(req.body.member_count)))) : null;
+
+    if (!unitId || (salaried === null && unsalaried === null && fallbackTotal === null)) {
+      res.status(400).json({ error: 'Vui lòng nhập số lượng đoàn viên có lương / không lương hợp lệ.' });
       return;
     }
     const db = await getDb();
-    const uRes = await db.query<{ id: number; code: string; name: string }>('SELECT id, code, name FROM units WHERE id = $1', [unitId]);
+    const uRes = await db.query<{ id: number; code: string; name: string; salaried_count: number; unsalaried_count: number }>(
+      'SELECT id, code, name, salaried_count, unsalaried_count FROM units WHERE id = $1',
+      [unitId],
+    );
     const unit = uRes.rows[0];
     if (!unit) {
       res.status(404).json({ error: 'Không tìm thấy Cơ sở Đoàn.' });
       return;
     }
 
-    const curRes = await db.query<{ id: number }>(
-      'SELECT id FROM youth_members WHERE unit_id = $1 AND active = TRUE ORDER BY id ASC',
-      [unitId],
+    const nextSalaried = salaried !== null ? salaried : (fallbackTotal !== null ? 0 : unit.salaried_count);
+    const nextUnsalaried = unsalaried !== null ? unsalaried : (fallbackTotal !== null ? fallbackTotal : unit.unsalaried_count);
+    const nextTotal = nextSalaried + nextUnsalaried;
+
+    await db.query(
+      'UPDATE units SET salaried_count = $1, unsalaried_count = $2, member_count = $3 WHERE id = $4',
+      [nextSalaried, nextUnsalaried, nextTotal, unitId],
     );
-    const curCount = curRes.rows.length;
 
-    if (targetCount > curCount) {
-      for (let i = curCount + 1; i <= targetCount; i++) {
-        const num = String(i).padStart(2, '0');
-        await db.query(
-          `INSERT INTO youth_members (unit_id, member_code, full_name, dob, phone, join_date, position, fee_exempt, active)
-           VALUES ($1, $2, $3, '', '', '', 'Đoàn viên', FALSE, TRUE)`,
-          [unitId, `DV-${unit.code}-${num}`, `Đoàn viên ${num}`],
-        );
-      }
-    } else if (targetCount < curCount) {
-      const toRemove = curRes.rows.slice(targetCount).map((r) => r.id);
-      if (toRemove.length > 0) {
-        await db.query('UPDATE youth_members SET active = FALSE, updated_at = NOW() WHERE id = ANY($1::int[])', [toRemove]);
-      }
-    }
-
-    await db.query('UPDATE units SET member_count = $1 WHERE id = $2', [targetCount, unitId]);
     await writeAuditLog({
       user: req.user!,
       action: 'UPDATE_UNIT_MEMBER_COUNT',
       entityType: 'unit',
       entityId: String(unitId),
-      summary: `Cập nhật số lượng đoàn viên ${unit.name}: ${curCount} → ${targetCount} đoàn viên`,
+      summary: `Cập nhật số lượng đoàn viên ${unit.name}: ${nextSalaried} có lương, ${nextUnsalaried} không lương (Tổng ${nextTotal} ĐV)`,
     });
 
-    res.json({ ok: true, unit_id: unitId, member_count: targetCount });
+    res.json({ ok: true, unit_id: unitId, salaried_count: nextSalaried, unsalaried_count: nextUnsalaried, member_count: nextTotal });
   } catch (err) {
     console.error('Update unit member count error:', err);
     res.status(500).json({ error: 'Không thể cập nhật số lượng đoàn viên.' });
@@ -481,13 +499,25 @@ feeRouter.delete('/members/:id', requireAuth, requireRoles('admin', 'reviewer'),
 
 async function computeUnitFeeSummary(period: PeriodRow, unitFilterId: number | null) {
   const db = await getDb();
-  const memberPeriodFee = Number(period.monthly_fee_amount) * Number(period.months_count);
+  const monthsCount = Number(period.months_count);
+  const salariedMonthly = Number(period.salaried_fee_amount ?? 5000);
+  const unsalariedMonthly = Number(period.unsalaried_fee_amount ?? period.monthly_fee_amount ?? 2000);
+  const memberPeriodFee = unsalariedMonthly * monthsCount;
+  const salariedPeriodFee = salariedMonthly * monthsCount;
   const remittanceRate = Number(period.remittance_rate);
 
-  const unitsRes = await db.query<{ id: number; code: string; name: string; secretary_name: string }>(
+  const unitsRes = await db.query<{
+    id: number;
+    code: string;
+    name: string;
+    secretary_name: string;
+    salaried_count: number;
+    unsalaried_count: number;
+    member_count: number;
+  }>(
     unitFilterId
-      ? 'SELECT id, code, name, secretary_name FROM units WHERE id = $1 AND active = TRUE'
-      : 'SELECT id, code, name, secretary_name FROM units WHERE active = TRUE ORDER BY code ASC',
+      ? 'SELECT id, code, name, secretary_name, salaried_count, unsalaried_count, member_count FROM units WHERE id = $1 AND active = TRUE'
+      : 'SELECT id, code, name, secretary_name, salaried_count, unsalaried_count, member_count FROM units WHERE active = TRUE ORDER BY id ASC',
     unitFilterId ? [unitFilterId] : [],
   );
 
@@ -558,7 +588,13 @@ async function computeUnitFeeSummary(period: PeriodRow, unitFilterId: number | n
   return applicableUnits.map((u) => {
     const uMembers = membersRes.rows.filter((m) => m.unit_id === u.id);
     const liableMembers = uMembers.filter((m) => !m.fee_exempt);
-    const totalDue = liableMembers.length * memberPeriodFee;
+    const salariedCount = Number(u.salaried_count ?? 0);
+    const unsalariedCount = Number(u.unsalaried_count ?? 0);
+    const totalCount = salariedCount + unsalariedCount;
+    const totalDue =
+      totalCount > 0
+        ? salariedCount * salariedPeriodFee + unsalariedCount * memberPeriodFee
+        : liableMembers.length * memberPeriodFee;
 
     let totalCollected = 0;
     let pendingCollect = 0;
@@ -628,9 +664,12 @@ async function computeUnitFeeSummary(period: PeriodRow, unitFilterId: number | n
       unit_code: u.code,
       unit_name: u.name,
       secretary_name: u.secretary_name,
-      total_members: uMembers.length,
-      liable_members: liableMembers.length,
+      salaried_count: salariedCount,
+      unsalaried_count: unsalariedCount,
+      total_members: totalCount > 0 ? totalCount : uMembers.length,
+      liable_members: totalCount > 0 ? totalCount : liableMembers.length,
       member_period_fee: memberPeriodFee,
+      salaried_period_fee: salariedPeriodFee,
       total_due: totalDue,
       total_collected: totalCollected,
       pending_collect: pendingCollect,
@@ -928,74 +967,50 @@ feeRouter.post('/collections/by-unit', requireAuth, requireRoles('admin', 'revie
     }
     const memberFee = Number(period.monthly_fee_amount) * Number(period.months_count);
 
-    const membersRes = await db.query<{ id: number }>(
-      'SELECT id FROM youth_members WHERE unit_id = $1 AND active = TRUE AND fee_exempt = FALSE ORDER BY id ASC',
+    // Ensure unit has at least 1 representative member slot for FK
+    let repRes = await db.query<{ id: number }>(
+      'SELECT id FROM youth_members WHERE unit_id = $1 AND active = TRUE ORDER BY id ASC LIMIT 1',
       [unitId],
     );
-    if (membersRes.rows.length === 0) {
-      res.status(400).json({ error: 'Chi đoàn này hiện có 0 đoàn viên. Hãy cập nhật số lượng đoàn viên trước.' });
-      return;
+    let repMemberId = repRes.rows[0]?.id;
+    if (!repMemberId) {
+      const uRow = await db.query<{ code: string; name: string }>('SELECT code, name FROM units WHERE id = $1', [unitId]);
+      const insM = await db.query<{ id: number }>(
+        `INSERT INTO youth_members (unit_id, member_code, full_name, position, fee_exempt, active)
+         VALUES ($1, $2, $3, 'Đại diện Chi đoàn', FALSE, TRUE) RETURNING id`,
+        [unitId, `DV-${uRow.rows[0]?.code ?? unitId}-01`, `Đoàn viên ${uRow.rows[0]?.name ?? ''}`],
+      );
+      repMemberId = insM.rows[0].id;
     }
 
-    const paidRes = await db.query<{ member_id: number; paid: string }>(
-      `SELECT member_id, COALESCE(SUM(amount), 0)::text AS paid
-       FROM fee_collections WHERE period_id = $1 AND unit_id = $2 AND status = 'confirmed'
-       GROUP BY member_id`,
-      [periodId, unitId],
-    );
-    const paidMap = new Map(paidRes.rows.map((r) => [r.member_id, Number(r.paid)]));
-
-    let remainingToDistribute = !Number.isNaN(amountInput) && amountInput > 0
+    const amount = !Number.isNaN(amountInput) && amountInput > 0
       ? amountInput
       : !Number.isNaN(paidCountInput) && paidCountInput > 0
         ? paidCountInput * memberFee
         : 0;
 
-    if (remainingToDistribute <= 0) {
-      res.status(400).json({ error: 'Vui lòng nhập số lượng đoàn viên đóng hoặc số tiền thu hợp lệ (> 0).' });
+    if (amount <= 0) {
+      res.status(400).json({ error: 'Vui lòng nhập số tiền thu hợp lệ (> 0).' });
       return;
     }
 
-    const created: Record<string, unknown>[] = [];
-    // Distribute across unpaid member slots first
-    for (const m of membersRes.rows) {
-      if (remainingToDistribute <= 0) break;
-      const already = paidMap.get(m.id) ?? 0;
-      const need = Math.max(0, memberFee - already);
-      if (need <= 0) continue;
-      const pay = Math.min(need, remainingToDistribute);
-      const txCode = `THU-${collectedDate.slice(0, 4)}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-      const ins = await db.query(
-        `INSERT INTO fee_collections
-          (tx_code, period_id, unit_id, member_id, amount, collected_date, collector_name, payment_method, status, note, created_by, confirmed_by, confirmed_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'confirmed', $9, $10, $10, NOW()) RETURNING *`,
-        [txCode, periodId, unitId, m.id, pay, collectedDate, collectorName, paymentMethod, note, req.user!.id],
-      );
-      created.push(ins.rows[0]);
-      remainingToDistribute -= pay;
-    }
-
-    // If excess amount remains (e.g. unit paid extra), attach to first member slot
-    if (remainingToDistribute > 0) {
-      const txCode = `THU-${collectedDate.slice(0, 4)}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-      const ins = await db.query(
-        `INSERT INTO fee_collections
-          (tx_code, period_id, unit_id, member_id, amount, collected_date, collector_name, payment_method, status, note, created_by, confirmed_by, confirmed_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'confirmed', $9, $10, $10, NOW()) RETURNING *`,
-        [txCode, periodId, unitId, membersRes.rows[0].id, remainingToDistribute, collectedDate, collectorName, paymentMethod, note, req.user!.id],
-      );
-      created.push(ins.rows[0]);
-    }
+    const txCode = `THU-${collectedDate.slice(0, 4)}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const ins = await db.query(
+      `INSERT INTO fee_collections
+        (tx_code, period_id, unit_id, member_id, amount, collected_date, collector_name, payment_method, status, note, created_by, confirmed_by, confirmed_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'confirmed', $9, $10, $10, NOW()) RETURNING *`,
+      [txCode, periodId, unitId, repMemberId, amount, collectedDate, collectorName, paymentMethod, note, req.user!.id],
+    );
 
     await writeAuditLog({
       user: req.user!,
       action: 'RECORD_UNIT_FEE_COLLECTION',
       entityType: 'fee_collection',
       entityId: `${periodId}-${unitId}`,
-      summary: `Ghi nhận thu Đoàn phí theo Chi đoàn #${unitId}: ${created.length} lượt đóng`,
+      summary: `Ghi nhận thu Đoàn phí theo Chi đoàn #${unitId}: ${formatVnd(amount)}`,
     });
 
-    res.status(201).json({ ok: true, count: created.length, transactions: created });
+    res.status(201).json({ ok: true, count: 1, transactions: [ins.rows[0]] });
   } catch (err) {
     console.error('Record unit collection error:', err);
     res.status(500).json({ error: 'Không thể ghi nhận thu Đoàn phí theo Chi đoàn.' });
