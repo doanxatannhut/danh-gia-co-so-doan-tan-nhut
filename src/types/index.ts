@@ -91,6 +91,8 @@ export interface DashboardUnitRow {
   unit_type: string;
   secretary_name: string;
   member_count: number;
+  salaried_count?: number;
+  unsalaried_count?: number;
   status: EvaluationStatus;
   self_total: number;
   review_total: number | null;
@@ -109,6 +111,9 @@ export interface DashboardUnitRow {
 
 export interface DashboardStats {
   totalUnits: number;
+  totalMembers?: number;
+  salariedMembers?: number;
+  unsalariedMembers?: number;
   notStarted: number;
   selfAssessing: number;
   submitted: number;

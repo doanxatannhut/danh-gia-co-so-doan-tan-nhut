@@ -45,13 +45,8 @@ async function resolveDefaultVersionId(): Promise<number | null> {
 
 async function ensureEvaluationsExist(versionId: number): Promise<void> {
   const db = await getDb();
-  const vRes = await db.query<{ unit_type: string }>('SELECT unit_type FROM scorecard_versions WHERE id = $1', [versionId]);
-  const blockType = vRes.rows[0]?.unit_type ?? 'all';
   const points = await getVersionPointSummary(db, versionId);
-  const units =
-    blockType && blockType !== 'all'
-      ? await db.query<{ id: number }>('SELECT id FROM units WHERE active = TRUE AND unit_type = $1', [blockType])
-      : await db.query<{ id: number }>('SELECT id FROM units WHERE active = TRUE');
+  const units = await db.query<{ id: number }>('SELECT id FROM units WHERE active = TRUE');
   for (const u of units.rows) {
     await db.query(
       `INSERT INTO evaluations (version_id, unit_id, status, active_max_score)
@@ -100,6 +95,8 @@ evaluationRouter.get('/dashboard', requireAuth, async (req, res) => {
       unit_type: string;
       secretary_name: string;
       member_count: number;
+      salaried_count: number;
+      unsalaried_count: number;
       status: string;
       self_total: string;
       review_total: string | null;
@@ -114,7 +111,7 @@ evaluationRouter.get('/dashboard', requireAuth, async (req, res) => {
       needs_evidence_count: string;
     }>(
       `SELECT e.id, e.unit_id, u.code AS unit_code, u.name AS unit_name, u.unit_type,
-              u.secretary_name, u.member_count, e.status,
+              u.secretary_name, u.member_count, u.salaried_count, u.unsalaried_count, e.status,
               e.self_total::text, e.review_total::text, e.official_total::text,
               e.active_max_score::text, e.classification, e.submitted_at, e.confirmed_at, e.updated_at,
               (SELECT COUNT(*)::text FROM evaluation_scores es
@@ -129,10 +126,9 @@ evaluationRouter.get('/dashboard', requireAuth, async (req, res) => {
                WHERE es.evaluation_id = e.id AND es.needs_evidence = TRUE) AS needs_evidence_count
        FROM evaluations e
        JOIN units u ON u.id = e.unit_id
-       WHERE e.version_id = $1
-         AND ($3 = 'all' OR u.unit_type = $3)
-       ORDER BY COALESCE(e.official_total, e.review_total, e.self_total) DESC, u.code ASC`,
-      [versionId, points.supplementaryPublished, String(version.unit_type ?? 'all')],
+       WHERE e.version_id = $1 AND u.active = TRUE
+       ORDER BY COALESCE(e.official_total, e.review_total, e.self_total) DESC, u.id ASC`,
+      [versionId, points.supplementaryPublished],
     );
 
     const allRows = evalsRes.rows.map((r) => {
@@ -162,6 +158,9 @@ evaluationRouter.get('/dashboard', requireAuth, async (req, res) => {
     const statsSource = isUnitRole ? visibleUnits : allRows;
     const stats = {
       totalUnits: statsSource.length,
+      totalMembers: statsSource.reduce((s, r) => s + Number(r.member_count ?? 0), 0),
+      salariedMembers: statsSource.reduce((s, r) => s + Number(r.salaried_count ?? 0), 0),
+      unsalariedMembers: statsSource.reduce((s, r) => s + Number(r.unsalaried_count ?? 0), 0),
       notStarted: statsSource.filter((r) => r.status === 'not_started').length,
       selfAssessing: statsSource.filter((r) => r.status === 'self_assessing').length,
       submitted: statsSource.filter((r) => r.status === 'submitted').length,

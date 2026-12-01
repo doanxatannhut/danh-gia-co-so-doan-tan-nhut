@@ -47,10 +47,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 }) => {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [blockFilter, setBlockFilter] = useState<string>('all');
 
   const filteredUnits = useMemo(() => {
     if (!data?.units) return [];
     return data.units.filter((u) => {
+      if (blockFilter !== 'all' && u.unit_type !== blockFilter) return false;
       if (statusFilter !== 'all' && u.status !== statusFilter) return false;
       if (search.trim()) {
         const q = search.trim().toLowerCase();
@@ -62,7 +64,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       }
       return true;
     });
-  }, [data, search, statusFilter]);
+  }, [data, search, statusFilter, blockFilter]);
 
   if (loading && !data) {
     return (
@@ -161,6 +163,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </strong>
               )
             </p>
+            {user.role !== 'unit' && (
+              <p className="text-amber-200 text-xs sm:text-sm font-medium pt-0.5">
+                Tổng toàn xã Tân Nhựt: <strong className="text-white">{stats.totalUnits} Cơ sở Đoàn</strong> •{' '}
+                <strong className="text-white">{(stats.totalMembers ?? 0).toLocaleString('vi-VN')} Đoàn viên</strong>{' '}
+                (Có lương: {(stats.salariedMembers ?? 0).toLocaleString('vi-VN')} • Không lương:{' '}
+                {(stats.unsalariedMembers ?? 0).toLocaleString('vi-VN')})
+              </p>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -280,6 +290,23 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </div>
           {user.role !== 'unit' && (
             <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Lọc theo khối Cơ sở Đoàn"
+                value={blockFilter}
+                onChange={(e) => setBlockFilter(e.target.value)}
+                className="px-3 py-1.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] text-xs sm:text-sm font-medium cursor-pointer"
+              >
+                <option value="all">Toàn xã ({data.units.length} Cơ sở Đoàn)</option>
+                <option value="dia_ban_dan_cu">
+                  Khối Địa bàn dân cư ({data.units.filter((u) => u.unit_type === 'dia_ban_dan_cu').length})
+                </option>
+                <option value="co_quan">
+                  Khối Cơ quan hành chính ({data.units.filter((u) => u.unit_type === 'co_quan').length})
+                </option>
+                <option value="truong_hoc">
+                  Khối Trường học ({data.units.filter((u) => u.unit_type === 'truong_hoc').length})
+                </option>
+              </select>
               <div className="relative">
                 <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-secondary)]" />
                 <input
