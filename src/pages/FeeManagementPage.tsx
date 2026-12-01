@@ -368,6 +368,11 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
 
   const [unitRequestNote, setUnitRequestNote] = useState('');
   const [reportSubView, setReportSubView] = useState<'summary' | 'unpaid' | 'remit' | 'inspection'>('summary');
+  const [showResetModal, setShowResetModal] = useState(false);
+  const [resetPassword, setResetPassword] = useState('');
+  const [resetScope, setResetScope] = useState<'current' | 'all'>('all');
+  const [resetIncludePeriods, setResetIncludePeriods] = useState(false);
+  const [resetting, setResetting] = useState(false);
 
   const notify = useCallback((type: 'ok' | 'err', text: string) => {
     setToast({ type, text });
@@ -788,6 +793,31 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
     }
   }
 
+  async function handleResetFeeData(e: React.FormEvent) {
+    e.preventDefault();
+    if (!resetPassword.trim()) return;
+    setResetting(true);
+    try {
+      await apiFetch('/api/fees/reset-data', {
+        method: 'POST',
+        body: JSON.stringify({
+          confirm_password: resetPassword,
+          period_id: resetScope === 'current' ? selectedPeriodId : null,
+          include_periods: resetScope === 'all' && resetIncludePeriods,
+        }),
+      });
+      setShowResetModal(false);
+      setResetPassword('');
+      notify('ok', 'Đã xóa sạch dữ liệu thu, nộp và biên nhận Đoàn phí.');
+      await loadBase();
+      await loadActiveData();
+    } catch (err) {
+      notify('err', (err as Error).message);
+    } finally {
+      setResetting(false);
+    }
+  }
+
   async function handleUnitRequest(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedPeriodId || !unitRequestNote.trim()) return;
@@ -1190,6 +1220,22 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
+
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setResetPassword('');
+                  setResetScope('all');
+                  setResetIncludePeriods(false);
+                  setShowResetModal(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-red-300 bg-red-50 text-red-700 hover:bg-red-100 dark:bg-red-950/40 dark:border-red-800 dark:text-red-300 text-xs font-semibold cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+                Xóa dữ liệu thu
+              </button>
+            )}
           </div>
         </div>
 
@@ -2224,6 +2270,68 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
         )}
 
         {/* ==================== MODALS ==================== */}
+        {showResetModal && (
+          <Modal title="Xóa dữ liệu thu, nộp Đoàn phí (Quản trị viên)" onClose={() => setShowResetModal(false)}>
+            <form onSubmit={handleResetFeeData} className="space-y-3 text-xs">
+              <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-200 space-y-1">
+                <div className="font-bold flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  Cảnh báo thao tác không thể hoàn tác
+                </div>
+                <p>
+                  Toàn bộ giao dịch sổ thu, sổ nộp, giấy biên nhận, chứng từ và kết quả đối chiếu Đoàn phí trong phạm vi đã chọn sẽ bị xóa vĩnh viễn. Danh sách 55 Cơ sở Đoàn và số lượng đoàn viên vẫn được giữ nguyên.
+                </p>
+              </div>
+              <div>
+                <label className="font-semibold block mb-1">Phạm vi xóa</label>
+                <select
+                  value={resetScope}
+                  onChange={(e) => setResetScope(e.target.value as 'current' | 'all')}
+                  className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
+                >
+                  <option value="all">Xóa toàn bộ dữ liệu thu, nộp của tất cả các kỳ</option>
+                  {currentPeriod && (
+                    <option value="current">Chỉ xóa dữ liệu của kỳ đang chọn ({currentPeriod.name})</option>
+                  )}
+                </select>
+              </div>
+              {resetScope === 'all' && (
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={resetIncludePeriods}
+                    onChange={(e) => setResetIncludePeriods(e.target.checked)}
+                  />
+                  Xóa luôn danh sách các kỳ thu Đoàn phí
+                </label>
+              )}
+              <div>
+                <label className="font-semibold block mb-1">Mật khẩu đăng nhập Quản trị viên *</label>
+                <input
+                  type="password"
+                  required
+                  value={resetPassword}
+                  onChange={(e) => setResetPassword(e.target.value)}
+                  placeholder="Nhập mật khẩu đăng nhập Admin để xác nhận..."
+                  className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setShowResetModal(false)} className="px-3 py-2 rounded-lg border border-[var(--border-color)] cursor-pointer">
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={resetting}
+                  className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold disabled:opacity-50 cursor-pointer"
+                >
+                  {resetting ? 'Đang xóa...' : 'Xác nhận xóa dữ liệu'}
+                </button>
+              </div>
+            </form>
+          </Modal>
+        )}
+
         {showPeriodModal && (
           <Modal title={editingPeriod ? 'Chỉnh sửa kỳ thu Đoàn phí' : 'Tạo kỳ thu Đoàn phí mới'} onClose={() => setShowPeriodModal(false)}>
             <form onSubmit={handleSavePeriod} className="space-y-3 text-xs">

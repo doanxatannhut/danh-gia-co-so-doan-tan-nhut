@@ -6,7 +6,7 @@ import multer from 'multer';
 import ExcelJS from 'exceljs';
 import PDFDocument from 'pdfkit';
 import { getDb } from '../db/client.js';
-import { requireAuth, requireRoles, writeAuditLog } from '../auth.js';
+import { requireAuth, requireRoles, verifyPassword, writeAuditLog } from '../auth.js';
 import { numberToVietnameseWords } from '../utils/vietnameseMoney.js';
 
 export const feeRouter = Router();
@@ -1224,6 +1224,94 @@ feeRouter.patch('/collections/:id', requireAuth, requireRoles('admin', 'reviewer
   }
 });
 
+feeRouter.delete('/collections/:id', requireAuth, requireRoles('admin'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const db = await getDb();
+    const cur = await db.query<{ tx_code: string }>('SELECT tx_code FROM fee_collections WHERE id = $1', [id]);
+    if (cur.rows.length === 0) {
+      res.status(404).json({ error: 'Không tìm thấy giao dịch thu.' });
+      return;
+    }
+    await db.query(`DELETE FROM fee_receipts WHERE source_type = 'collection' AND source_id = $1`, [id]);
+    await db.query('DELETE FROM fee_collections WHERE id = $1', [id]);
+    await writeAuditLog({
+      user: req.user!,
+      action: 'DELETE_FEE_COLLECTION',
+      entityType: 'fee_collection',
+      entityId: id,
+      summary: `Xóa giao dịch thu ${cur.rows[0].tx_code}`,
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Delete collection error:', err);
+    res.status(500).json({ error: 'Không thể xóa giao dịch thu.' });
+  }
+});
+
+// Admin-only reset all fee collection/remittance/receipt/inspection data (password confirmed)
+feeRouter.post('/reset-data', requireAuth, requireRoles('admin'), async (req, res) => {
+  try {
+    const confirmPassword = String(req.body?.confirm_password ?? '');
+    const periodId = req.body?.period_id ? Number(req.body.period_id) : null;
+    const includePeriods = Boolean(req.body?.include_periods ?? false);
+
+    if (!confirmPassword) {
+      res.status(400).json({ error: 'Vui lòng nhập mật khẩu đăng nhập Quản trị viên để xác nhận xóa dữ liệu Đoàn phí.' });
+      return;
+    }
+    const db = await getDb();
+    const uRes = await db.query<{ password_hash: string }>('SELECT password_hash FROM users WHERE id = $1', [req.user!.id]);
+    const storedHash = uRes.rows[0]?.password_hash;
+    if (!storedHash || !verifyPassword(confirmPassword, storedHash)) {
+      res.status(403).json({ error: 'Mật khẩu xác nhận không chính xác. Thao tác xóa đã bị hủy.' });
+      return;
+    }
+
+    if (periodId && !includePeriods) {
+      const docs = await db.query<{ stored_name: string }>('SELECT stored_name FROM fee_documents WHERE period_id = $1', [periodId]);
+      for (const d of docs.rows) {
+        const fp = path.join(FEE_DOC_DIR, path.basename(d.stored_name));
+        if (fs.existsSync(fp)) fs.unlinkSync(fp);
+      }
+      await db.query('DELETE FROM fee_receipts WHERE period_id = $1', [periodId]);
+      await db.query('DELETE FROM fee_collections WHERE period_id = $1', [periodId]);
+      await db.query('DELETE FROM fee_remittances WHERE period_id = $1', [periodId]);
+      await db.query('DELETE FROM fee_documents WHERE period_id = $1', [periodId]);
+      await db.query('DELETE FROM fee_inspections WHERE period_id = $1', [periodId]);
+    } else {
+      const docs = await db.query<{ stored_name: string }>('SELECT stored_name FROM fee_documents');
+      for (const d of docs.rows) {
+        const fp = path.join(FEE_DOC_DIR, path.basename(d.stored_name));
+        if (fs.existsSync(fp)) fs.unlinkSync(fp);
+      }
+      await db.query('DELETE FROM fee_receipts');
+      await db.query('DELETE FROM fee_collections');
+      await db.query('DELETE FROM fee_remittances');
+      await db.query('DELETE FROM fee_documents');
+      await db.query('DELETE FROM fee_inspections');
+      if (includePeriods) {
+        await db.query('DELETE FROM fee_periods');
+      }
+    }
+
+    await writeAuditLog({
+      user: req.user!,
+      action: 'RESET_FEE_DATA',
+      entityType: 'fee_system',
+      entityId: periodId ? String(periodId) : 'all',
+      summary: periodId && !includePeriods
+        ? `Xóa toàn bộ dữ liệu thu, nộp, biên nhận Đoàn phí của kỳ #${periodId}`
+        : `Xóa toàn bộ dữ liệu thu, nộp, biên nhận Đoàn phí${includePeriods ? ' (gồm cả các kỳ thu)' : ''}`,
+    });
+
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Reset fee data error:', err);
+    res.status(500).json({ error: 'Không thể xóa dữ liệu thu, nộp Đoàn phí.' });
+  }
+});
+
 // ============================================================================
 // 5. SỔ NỘP ĐOÀN PHÍ VỀ ĐOÀN XÃ (REMITTANCES — ADMIN & CÁN BỘ ĐOÀN XÃ)
 // ============================================================================
@@ -1368,6 +1456,31 @@ feeRouter.patch('/remittances/:id', requireAuth, requireRoles('admin', 'reviewer
   } catch (err) {
     console.error('Update remittance error:', err);
     res.status(500).json({ error: 'Không thể cập nhật giao dịch nộp.' });
+  }
+});
+
+feeRouter.delete('/remittances/:id', requireAuth, requireRoles('admin'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const db = await getDb();
+    const cur = await db.query<{ tx_code: string }>('SELECT tx_code FROM fee_remittances WHERE id = $1', [id]);
+    if (cur.rows.length === 0) {
+      res.status(404).json({ error: 'Không tìm thấy giao dịch nộp.' });
+      return;
+    }
+    await db.query(`DELETE FROM fee_receipts WHERE source_type = 'remittance' AND source_id = $1`, [id]);
+    await db.query('DELETE FROM fee_remittances WHERE id = $1', [id]);
+    await writeAuditLog({
+      user: req.user!,
+      action: 'DELETE_FEE_REMITTANCE',
+      entityType: 'fee_remittance',
+      entityId: id,
+      summary: `Xóa giao dịch nộp ${cur.rows[0].tx_code}`,
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Delete remittance error:', err);
+    res.status(500).json({ error: 'Không thể xóa giao dịch nộp.' });
   }
 });
 
