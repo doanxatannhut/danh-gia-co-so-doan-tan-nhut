@@ -75,6 +75,9 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
     title: '',
     scoring_guide: '',
     evidence_requirement: '',
+    target_output: '',
+    tracking_product: '',
+    item_type: 'normal' as 'normal' | 'deduction' | 'disqualifying',
     max_score: '5',
   });
 
@@ -272,6 +275,9 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
       title: '',
       scoring_guide: '',
       evidence_requirement: '',
+      target_output: '',
+      tracking_product: '',
+      item_type: 'normal',
       max_score: '5',
     });
     setShowItemModal(true);
@@ -285,6 +291,9 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
       title: item.title,
       scoring_guide: item.scoring_guide,
       evidence_requirement: item.evidence_requirement,
+      target_output: item.target_output || '',
+      tracking_product: item.tracking_product || '',
+      item_type: item.item_type || 'normal',
       max_score: String(item.max_score),
     });
     setShowItemModal(true);
@@ -301,7 +310,10 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
         title: itemForm.title,
         scoring_guide: itemForm.scoring_guide,
         evidence_requirement: itemForm.evidence_requirement,
-        max_score: Number(itemForm.max_score),
+        target_output: itemForm.target_output,
+        tracking_product: itemForm.tracking_product,
+        item_type: itemForm.item_type,
+        max_score: itemForm.item_type === 'normal' ? Number(itemForm.max_score) : 0,
       };
       if (editingItem) {
         await apiFetch(`/api/scorecards/${detail.version.id}/items/${editingItem.id}`, {
@@ -701,14 +713,19 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
                             </span>
                           </div>
                           <div className="font-semibold text-sm">{it.title}</div>
-                          {it.scoring_guide && (
+                          {it.target_output && (
                             <div className="text-xs text-[var(--text-secondary)]">
-                              <strong>Hướng dẫn chấm:</strong> {it.scoring_guide}
+                              <strong>Chỉ tiêu / đầu ra chính:</strong> {it.target_output}
                             </div>
                           )}
-                          {it.evidence_requirement && (
+                          {it.tracking_product && (
+                            <div className="text-xs text-[var(--text-secondary)] whitespace-pre-line">
+                              <strong>Sản phẩm theo dõi:</strong> {it.tracking_product}
+                            </div>
+                          )}
+                          {!it.target_output && it.scoring_guide && (
                             <div className="text-xs text-[var(--text-secondary)]">
-                              <strong>Minh chứng:</strong> {it.evidence_requirement}
+                              <strong>Hướng dẫn chấm:</strong> {it.scoring_guide}
                             </div>
                           )}
                         </div>
@@ -985,22 +1002,38 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
                 />
               </div>
               <div>
-                <label className="block font-medium mb-1">Hướng dẫn chấm điểm</label>
+                <label className="block font-medium mb-1">Chỉ tiêu / đầu ra chính</label>
                 <textarea
                   rows={2}
-                  value={itemForm.scoring_guide}
-                  onChange={(e) => setItemForm({ ...itemForm, scoring_guide: e.target.value })}
+                  value={itemForm.target_output}
+                  onChange={(e) => setItemForm({ ...itemForm, target_output: e.target.value })}
+                  placeholder="VD: Mỗi trường >= 02 hoạt động/năm học..."
                   className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
                 />
               </div>
               <div>
-                <label className="block font-medium mb-1">Yêu cầu minh chứng</label>
-                <input
-                  value={itemForm.evidence_requirement}
-                  onChange={(e) => setItemForm({ ...itemForm, evidence_requirement: e.target.value })}
-                  placeholder="Biên bản, hình ảnh, báo cáo PDF..."
+                <label className="block font-medium mb-1">Sản phẩm theo dõi</label>
+                <textarea
+                  rows={2}
+                  value={itemForm.tracking_product}
+                  onChange={(e) => setItemForm({ ...itemForm, tracking_product: e.target.value })}
+                  placeholder="VD: Kế hoạch tổ chức, hình ảnh, bài đăng..."
                   className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
                 />
+              </div>
+              <div>
+                <label className="block font-medium mb-1">Loại tiêu chí</label>
+                <select
+                  value={itemForm.item_type}
+                  onChange={(e) =>
+                    setItemForm({ ...itemForm, item_type: e.target.value as 'normal' | 'deduction' | 'disqualifying' })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
+                >
+                  <option value="normal">Tiêu chí tính điểm chuẩn</option>
+                  <option value="deduction">Điểm trừ trực tiếp</option>
+                  <option value="disqualifying">Điểm liệt (Hạ bậc thi đua)</option>
+                </select>
               </div>
             </div>
             <div className="flex justify-end gap-2">

@@ -237,7 +237,7 @@ evaluationRouter.get('/evaluations/:id', requireAuth, async (req, res) => {
     const groupsRes = await db.query(
       `SELECT * FROM criteria_groups
        WHERE version_id = $1 AND (section_type = 'fixed' OR $2 = TRUE)
-       ORDER BY section_type ASC, sort_order ASC, id ASC`,
+       ORDER BY sort_order ASC, id ASC`,
       [evaluation.version_id, points.supplementaryPublished],
     );
 
@@ -333,8 +333,8 @@ evaluationRouter.put('/evaluations/:id/self-score', requireAuth, async (req, res
       return;
     }
 
-    const critRes = await db.query<{ max_score: string; code: string }>(
-      'SELECT max_score, code FROM criteria_items WHERE id = $1 AND version_id = $2',
+    const critRes = await db.query<{ max_score: string; code: string; item_type: string }>(
+      'SELECT max_score, code, item_type FROM criteria_items WHERE id = $1 AND version_id = $2',
       [criterionId, evaluation.version_id],
     );
     const criterion = critRes.rows[0];
@@ -344,10 +344,25 @@ evaluationRouter.put('/evaluations/:id/self-score', requireAuth, async (req, res
     }
 
     const maxScore = Number(criterion.max_score);
+    const itemType = criterion.item_type || 'normal';
     const selfScore = selfScoreRaw === null || selfScoreRaw === '' || selfScoreRaw === undefined ? null : Number(selfScoreRaw);
-    if (selfScore !== null && (Number.isNaN(selfScore) || selfScore < 0 || selfScore > maxScore)) {
-      res.status(400).json({ error: `Điểm tự đánh giá của tiêu chí ${criterion.code} phải từ 0 đến ${maxScore}.` });
+    if (selfScore !== null && Number.isNaN(selfScore)) {
+      res.status(400).json({ error: `Điểm tự đánh giá của tiêu chí ${criterion.code} không hợp lệ.` });
       return;
+    }
+    if (selfScore !== null) {
+      if (itemType === 'deduction' && (selfScore > 0 || selfScore < -30)) {
+        res.status(400).json({ error: `Điểm trừ của tiêu chí ${criterion.code} phải từ -30 đến 0.` });
+        return;
+      }
+      if (itemType === 'disqualifying' && selfScore !== 0 && selfScore !== 1) {
+        res.status(400).json({ error: `Tiêu chí điểm liệt ${criterion.code} chỉ nhận 0 (không vi phạm) hoặc 1 (vi phạm).` });
+        return;
+      }
+      if (itemType === 'normal' && (selfScore < 0 || selfScore > maxScore)) {
+        res.status(400).json({ error: `Điểm tự đánh giá của tiêu chí ${criterion.code} phải từ 0 đến ${maxScore}.` });
+        return;
+      }
     }
 
     const prevRes = await db.query<{ self_score: string | null }>(
@@ -425,6 +440,7 @@ evaluationRouter.post('/evaluations/:id/submit', requireAuth, async (req, res) =
        FROM criteria_items ci
        LEFT JOIN evaluation_scores es ON es.criterion_id = ci.id AND es.evaluation_id = $1
        WHERE ci.version_id = $2
+         AND ci.item_type = 'normal'
          AND (ci.section_type = 'fixed' OR $3 = TRUE)
          AND es.self_score IS NULL
        ORDER BY ci.sort_order`,
@@ -492,8 +508,8 @@ evaluationRouter.put('/evaluations/:id/review-score', requireAuth, requireRoles(
       return;
     }
 
-    const critRes = await db.query<{ max_score: string; code: string }>(
-      'SELECT max_score, code FROM criteria_items WHERE id = $1 AND version_id = $2',
+    const critRes = await db.query<{ max_score: string; code: string; item_type: string }>(
+      'SELECT max_score, code, item_type FROM criteria_items WHERE id = $1 AND version_id = $2',
       [criterionId, evaluation.version_id],
     );
     const criterion = critRes.rows[0];
@@ -503,10 +519,25 @@ evaluationRouter.put('/evaluations/:id/review-score', requireAuth, requireRoles(
     }
 
     const maxScore = Number(criterion.max_score);
+    const itemType = criterion.item_type || 'normal';
     const reviewScore = reviewScoreRaw === null || reviewScoreRaw === '' || reviewScoreRaw === undefined ? null : Number(reviewScoreRaw);
-    if (reviewScore !== null && (Number.isNaN(reviewScore) || reviewScore < 0 || reviewScore > maxScore)) {
-      res.status(400).json({ error: `Điểm Đoàn xã chấm của tiêu chí ${criterion.code} phải từ 0 đến ${maxScore}.` });
+    if (reviewScore !== null && Number.isNaN(reviewScore)) {
+      res.status(400).json({ error: `Điểm Đoàn xã chấm của tiêu chí ${criterion.code} không hợp lệ.` });
       return;
+    }
+    if (reviewScore !== null) {
+      if (itemType === 'deduction' && (reviewScore > 0 || reviewScore < -30)) {
+        res.status(400).json({ error: `Điểm trừ của tiêu chí ${criterion.code} phải từ -30 đến 0.` });
+        return;
+      }
+      if (itemType === 'disqualifying' && reviewScore !== 0 && reviewScore !== 1) {
+        res.status(400).json({ error: `Tiêu chí điểm liệt ${criterion.code} chỉ nhận 0 (không vi phạm) hoặc 1 (vi phạm).` });
+        return;
+      }
+      if (itemType === 'normal' && (reviewScore < 0 || reviewScore > maxScore)) {
+        res.status(400).json({ error: `Điểm Đoàn xã chấm của tiêu chí ${criterion.code} phải từ 0 đến ${maxScore}.` });
+        return;
+      }
     }
 
     const prevRes = await db.query<{ self_score: string | null; review_score: string | null }>(
@@ -678,6 +709,7 @@ evaluationRouter.post('/evaluations/:id/confirm', requireAuth, requireRoles('adm
        FROM criteria_items ci
        LEFT JOIN evaluation_scores es ON es.criterion_id = ci.id AND es.evaluation_id = $1
        WHERE ci.version_id = $2
+         AND ci.item_type = 'normal'
          AND (ci.section_type = 'fixed' OR $3 = TRUE)
          AND es.review_score IS NULL
        ORDER BY ci.sort_order`,

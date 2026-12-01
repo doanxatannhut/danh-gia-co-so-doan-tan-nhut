@@ -95,7 +95,7 @@ scorecardRouter.get('/:id', requireAuth, async (req, res) => {
     }
 
     const groupsRes = await db.query(
-      `SELECT * FROM criteria_groups WHERE version_id = $1 ORDER BY section_type ASC, sort_order ASC, id ASC`,
+      `SELECT * FROM criteria_groups WHERE version_id = $1 ORDER BY sort_order ASC, id ASC`,
       [versionId],
     );
     const itemsRes = await db.query(
@@ -289,6 +289,9 @@ scorecardRouter.post('/:id/clone', requireAuth, requireRoles('admin', 'reviewer'
       title: string;
       scoring_guide: string;
       evidence_requirement: string;
+      target_output: string;
+      tracking_product: string;
+      item_type: string;
       max_score: string;
       sort_order: number;
     }>(
@@ -303,8 +306,8 @@ scorecardRouter.post('/:id/clone', requireAuth, requireRoles('admin', 'reviewer'
       if (!mappedGroupId) continue;
       await db.query(
         `INSERT INTO criteria_items
-          (version_id, group_id, section_type, code, title, scoring_guide, evidence_requirement, max_score, sort_order)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          (version_id, group_id, section_type, code, title, scoring_guide, evidence_requirement, target_output, tracking_product, item_type, max_score, sort_order)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
         [
           newVersionId,
           mappedGroupId,
@@ -313,6 +316,9 @@ scorecardRouter.post('/:id/clone', requireAuth, requireRoles('admin', 'reviewer'
           item.title,
           item.scoring_guide,
           item.evidence_requirement,
+          item.target_output ?? '',
+          item.tracking_product ?? '',
+          item.item_type ?? 'normal',
           Number(item.max_score),
           item.sort_order,
         ],
@@ -548,9 +554,14 @@ scorecardRouter.post('/:id/items', requireAuth, requireRoles('admin', 'reviewer'
     const title = String(req.body?.title ?? '').trim();
     const scoringGuide = String(req.body?.scoring_guide ?? '').trim();
     const evidenceReq = String(req.body?.evidence_requirement ?? '').trim();
-    const maxScore = Number(req.body?.max_score);
+    const targetOutput = String(req.body?.target_output ?? '').trim();
+    const trackingProduct = String(req.body?.tracking_product ?? '').trim();
+    const itemType = ['normal', 'deduction', 'disqualifying'].includes(String(req.body?.item_type))
+      ? String(req.body.item_type)
+      : 'normal';
+    const maxScore = itemType === 'normal' ? Number(req.body?.max_score) : 0;
 
-    if (!groupId || !code || !title || Number.isNaN(maxScore) || maxScore <= 0) {
+    if (!groupId || !code || !title || Number.isNaN(maxScore) || (itemType === 'normal' && maxScore <= 0)) {
       res.status(400).json({ error: 'Vui lòng nhập đầy đủ nhóm, mã tiêu chí, nội dung và điểm tối đa (> 0).' });
       return;
     }
@@ -599,9 +610,9 @@ scorecardRouter.post('/:id/items', requireAuth, requireRoles('admin', 'reviewer'
 
     const inserted = await db.query(
       `INSERT INTO criteria_items
-        (version_id, group_id, section_type, code, title, scoring_guide, evidence_requirement, max_score, sort_order)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
-      [versionId, groupId, group.section_type, code, title, scoringGuide, evidenceReq, maxScore, nextOrder],
+        (version_id, group_id, section_type, code, title, scoring_guide, evidence_requirement, target_output, tracking_product, item_type, max_score, sort_order)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *`,
+      [versionId, groupId, group.section_type, code, title, scoringGuide, evidenceReq, targetOutput, trackingProduct, itemType, maxScore, nextOrder],
     );
 
     // Sync group max_score to sum of its items
@@ -641,6 +652,9 @@ scorecardRouter.patch('/:id/items/:itemId', requireAuth, requireRoles('admin', '
       title: string;
       scoring_guide: string;
       evidence_requirement: string;
+      target_output: string;
+      tracking_product: string;
+      item_type: string;
       max_score: string;
     }>('SELECT * FROM criteria_items WHERE id = $1 AND version_id = $2', [itemId, versionId]);
     const existing = existingRes.rows[0];
@@ -659,10 +673,17 @@ scorecardRouter.patch('/:id/items/:itemId', requireAuth, requireRoles('admin', '
     const title = String(req.body?.title ?? existing.title).trim();
     const scoringGuide = String(req.body?.scoring_guide ?? existing.scoring_guide).trim();
     const evidenceReq = String(req.body?.evidence_requirement ?? existing.evidence_requirement).trim();
-    const newMax = req.body?.max_score !== undefined ? Number(req.body.max_score) : Number(existing.max_score);
+    const targetOutput = String(req.body?.target_output ?? existing.target_output ?? '').trim();
+    const trackingProduct = String(req.body?.tracking_product ?? existing.tracking_product ?? '').trim();
+    const itemType = ['normal', 'deduction', 'disqualifying'].includes(String(req.body?.item_type))
+      ? String(req.body.item_type)
+      : existing.item_type || 'normal';
+    const newMax = itemType === 'normal'
+      ? (req.body?.max_score !== undefined ? Number(req.body.max_score) : Number(existing.max_score))
+      : 0;
     const oldMax = Number(existing.max_score);
 
-    if (!code || !title || Number.isNaN(newMax) || newMax <= 0) {
+    if (!code || !title || Number.isNaN(newMax) || (itemType === 'normal' && newMax <= 0)) {
       res.status(400).json({ error: 'Thông tin tiêu chí không hợp lệ.' });
       return;
     }
@@ -680,9 +701,9 @@ scorecardRouter.patch('/:id/items/:itemId', requireAuth, requireRoles('admin', '
 
     const updated = await db.query(
       `UPDATE criteria_items
-       SET code = $1, title = $2, scoring_guide = $3, evidence_requirement = $4, max_score = $5
-       WHERE id = $6 RETURNING *`,
-      [code, title, scoringGuide, evidenceReq, newMax, itemId],
+       SET code = $1, title = $2, scoring_guide = $3, evidence_requirement = $4, target_output = $5, tracking_product = $6, item_type = $7, max_score = $8
+       WHERE id = $9 RETURNING *`,
+      [code, title, scoringGuide, evidenceReq, targetOutput, trackingProduct, itemType, newMax, itemId],
     );
 
     await db.query(

@@ -215,6 +215,7 @@ export const ScoringPage: React.FC<ScoringPageProps> = ({
   const statusMeta = STATUS_META[ev.status];
 
   const incompleteCount = detail.items.filter((item) => {
+    if (item.item_type && item.item_type !== 'normal') return false;
     const d = selfDrafts[item.id];
     return !d || d.self_score === '';
   }).length;
@@ -230,14 +231,29 @@ export const ScoringPage: React.FC<ScoringPageProps> = ({
     });
   }
 
-  function scheduleSelfAutoSave(criterionId: number, nextDraft: DraftSelfState, maxScore: number) {
+  function scheduleSelfAutoSave(
+    criterionId: number,
+    nextDraft: DraftSelfState,
+    maxScore: number,
+    itemType: 'normal' | 'deduction' | 'disqualifying' = 'normal',
+  ) {
     if (saveTimers.current[criterionId]) {
       window.clearTimeout(saveTimers.current[criterionId]);
     }
     const numVal = nextDraft.self_score === '' ? null : Number(nextDraft.self_score);
-    if (numVal !== null && (Number.isNaN(numVal) || numVal < 0 || numVal > maxScore)) {
-      setError(`Điểm tự chấm phải nằm trong khoảng 0 đến ${maxScore}.`);
+    if (numVal !== null && Number.isNaN(numVal)) {
+      setError('Giá trị điểm không hợp lệ.');
       return;
+    }
+    if (numVal !== null) {
+      if (itemType === 'deduction' && (numVal > 0 || numVal < -30)) {
+        setError('Điểm trừ phải nằm trong khoảng -30 đến 0.');
+        return;
+      }
+      if (itemType === 'normal' && (numVal < 0 || numVal > maxScore)) {
+        setError(`Điểm tự chấm phải nằm trong khoảng 0 đến ${maxScore}.`);
+        return;
+      }
     }
     setError('');
     setAutoSaveStatus('Đang tự động lưu...');
@@ -277,21 +293,40 @@ export const ScoringPage: React.FC<ScoringPageProps> = ({
     }, 650);
   }
 
-  function handleSelfChange(criterionId: number, patch: Partial<DraftSelfState>, maxScore: number) {
+  function handleSelfChange(
+    criterionId: number,
+    patch: Partial<DraftSelfState>,
+    maxScore: number,
+    itemType: 'normal' | 'deduction' | 'disqualifying' = 'normal',
+  ) {
     const current = selfDrafts[criterionId] ?? { self_score: '', explanation: '' };
     const updated = { ...current, ...patch };
     setSelfDrafts((prev) => ({ ...prev, [criterionId]: updated }));
-    scheduleSelfAutoSave(criterionId, updated, maxScore);
+    scheduleSelfAutoSave(criterionId, updated, maxScore, itemType);
   }
 
-  async function handleSaveReview(criterionId: number, maxScore: number) {
+  async function handleSaveReview(
+    criterionId: number,
+    maxScore: number,
+    itemType: 'normal' | 'deduction' | 'disqualifying' = 'normal',
+  ) {
     const draft = reviewDrafts[criterionId];
     const selfVal = selfDrafts[criterionId]?.self_score !== '' ? Number(selfDrafts[criterionId]?.self_score) : null;
     const revVal = draft.review_score === '' ? null : Number(draft.review_score);
 
-    if (revVal !== null && (Number.isNaN(revVal) || revVal < 0 || revVal > maxScore)) {
-      setError(`Điểm Đoàn xã chấm phải nằm trong khoảng 0 đến ${maxScore}.`);
+    if (revVal !== null && Number.isNaN(revVal)) {
+      setError('Giá trị điểm Đoàn xã chấm không hợp lệ.');
       return;
+    }
+    if (revVal !== null) {
+      if (itemType === 'deduction' && (revVal > 0 || revVal < -30)) {
+        setError('Điểm trừ phải nằm trong khoảng -30 đến 0.');
+        return;
+      }
+      if (itemType === 'normal' && (revVal < 0 || revVal > maxScore)) {
+        setError(`Điểm Đoàn xã chấm phải nằm trong khoảng 0 đến ${maxScore}.`);
+        return;
+      }
     }
     if (revVal !== null && selfVal !== null && revVal !== selfVal && !draft.adjustment_reason.trim()) {
       setError('Bắt buộc nhập lý do điều chỉnh điểm khi điểm Đoàn xã chấm khác điểm tự chấm.');
@@ -646,17 +681,19 @@ export const ScoringPage: React.FC<ScoringPageProps> = ({
       {/* Main Structured Scoring Table */}
       <div className="card-surface overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left border-collapse min-w-[920px]">
+          <table className="w-full text-sm text-left border-collapse min-w-[1220px]">
             <thead>
               <tr className="bg-[#005baa] text-white text-xs uppercase tracking-wider">
-                <th className="py-3 px-3 font-semibold w-14 text-center">STT</th>
-                <th className="py-3 px-3 font-semibold w-24">Mã tiêu chí</th>
-                <th className="py-3 px-3 font-semibold">Nội dung đánh giá</th>
-                <th className="py-3 px-3 font-semibold w-24 text-center">Điểm tối đa</th>
-                <th className="py-3 px-3 font-semibold w-28 text-center">Điểm tự chấm</th>
-                <th className="py-3 px-3 font-semibold w-32 text-center">Điểm Đoàn xã chấm</th>
-                <th className="py-3 px-3 font-semibold w-28 text-center">Minh chứng</th>
-                <th className="py-3 px-3 font-semibold w-48">Nhận xét</th>
+                <th className="py-3 px-2.5 font-semibold w-12 text-center">STT</th>
+                <th className="py-3 px-2.5 font-semibold w-20">Mã TC</th>
+                <th className="py-3 px-3 font-semibold min-w-[220px]">Nội dung đánh giá</th>
+                <th className="py-3 px-2.5 font-semibold w-24 text-center">Thang điểm chuẩn</th>
+                <th className="py-3 px-2.5 font-semibold w-28 text-center">Điểm tự chấm</th>
+                <th className="py-3 px-2.5 font-semibold w-32 text-center">Điểm Đoàn xã chấm</th>
+                <th className="py-3 px-3 font-semibold min-w-[180px]">Chỉ tiêu / đầu ra chính</th>
+                <th className="py-3 px-3 font-semibold min-w-[180px]">Sản phẩm theo dõi</th>
+                <th className="py-3 px-2.5 font-semibold w-28 text-center">Minh chứng</th>
+                <th className="py-3 px-2.5 font-semibold w-40">Nhận xét</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -696,19 +733,19 @@ export const ScoringPage: React.FC<ScoringPageProps> = ({
                     {/* Group Header Row */}
                     <tr className="bg-[var(--bg-subtle)]">
                       <td colSpan={3} className="py-2.5 px-3 font-bold text-xs sm:text-sm text-[#005baa] dark:text-sky-400">
-                        <span className="mr-2">
-                          {group.section_type === 'supplementary' ? '[BỔ SUNG]' : '[CỐ ĐỊNH]'} Nhóm {group.code}.
-                        </span>
+                        <span className="mr-1.5">{group.code}.</span>
                         {group.title}
                       </td>
-                      <td className="py-2.5 px-3 text-center font-bold text-xs">{group.max_score}</td>
-                      <td className="py-2.5 px-3 text-center font-bold text-xs text-blue-700 dark:text-blue-300">
-                        {formatScore(groupSelfSum)}
+                      <td className="py-2.5 px-2.5 text-center font-bold text-xs">
+                        {group.max_score > 0 ? group.max_score : '—'}
                       </td>
-                      <td className="py-2.5 px-3 text-center font-bold text-xs text-orange-700 dark:text-orange-300">
-                        {ev.review_total !== null ? formatScore(groupReviewSum) : '—'}
+                      <td className="py-2.5 px-2.5 text-center font-bold text-xs text-blue-700 dark:text-blue-300">
+                        {group.max_score > 0 ? formatScore(groupSelfSum) : '—'}
                       </td>
-                      <td colSpan={2} className="py-2.5 px-3 text-xs text-[var(--text-secondary)]">
+                      <td className="py-2.5 px-2.5 text-center font-bold text-xs text-orange-700 dark:text-orange-300">
+                        {group.max_score > 0 && ev.review_total !== null ? formatScore(groupReviewSum) : '—'}
+                      </td>
+                      <td colSpan={4} className="py-2.5 px-3 text-xs text-[var(--text-secondary)]">
                         {group.description}
                       </td>
                     </tr>
@@ -787,21 +824,51 @@ export const ScoringPage: React.FC<ScoringPageProps> = ({
                                 </div>
                               )}
                             </td>
-                            <td className="py-3 px-3 text-center font-bold text-[var(--text-primary)]">
-                              {item.max_score}
+                            <td className="py-3 px-2.5 text-center font-bold text-[var(--text-primary)]">
+                              {item.item_type === 'disqualifying' ? (
+                                <span className="px-2 py-0.5 rounded bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300 text-[11px] font-bold">
+                                  Điểm liệt
+                                </span>
+                              ) : item.item_type === 'deduction' ? (
+                                <span className="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 text-[11px] font-bold">
+                                  Trừ điểm
+                                </span>
+                              ) : (
+                                item.max_score
+                              )}
                             </td>
 
                             {/* Điểm tự chấm (Blue) */}
-                            <td className="py-3 px-3 text-center">
-                              {canSelfEdit ? (
+                            <td className="py-3 px-2.5 text-center">
+                              {item.item_type === 'disqualifying' ? (
+                                canSelfEdit ? (
+                                  <select
+                                    aria-label={`Tự đánh giá điểm liệt ${item.code}`}
+                                    value={sDraft.self_score || '0'}
+                                    onChange={(e) =>
+                                      handleSelfChange(item.id, { self_score: e.target.value }, 0, 'disqualifying')
+                                    }
+                                    className="px-2 py-1 rounded-lg border border-red-300 dark:border-red-700 bg-[var(--bg-surface)] text-xs font-semibold"
+                                  >
+                                    <option value="0">Không vi phạm</option>
+                                    <option value="1">Vi phạm</option>
+                                  </select>
+                                ) : (
+                                  <span className={`text-xs font-bold ${sDraft.self_score === '1' ? 'text-red-600' : 'text-emerald-600'}`}>
+                                    {sDraft.self_score === '1' ? 'Vi phạm' : 'Không'}
+                                  </span>
+                                )
+                              ) : canSelfEdit ? (
                                 <input
                                   type="number"
-                                  min={0}
-                                  max={item.max_score}
+                                  min={item.item_type === 'deduction' ? -30 : 0}
+                                  max={item.item_type === 'deduction' ? 0 : item.max_score}
                                   step={0.5}
                                   aria-label={`Điểm tự chấm ${item.code}`}
                                   value={sDraft.self_score}
-                                  onChange={(e) => handleSelfChange(item.id, { self_score: e.target.value }, item.max_score)}
+                                  onChange={(e) =>
+                                    handleSelfChange(item.id, { self_score: e.target.value }, item.max_score, item.item_type || 'normal')
+                                  }
                                   placeholder="—"
                                   className="w-20 text-center py-1 px-2 rounded-lg border-2 border-blue-300 dark:border-blue-700 bg-blue-50/70 dark:bg-blue-950/40 text-blue-800 dark:text-blue-200 font-bold text-sm"
                                 />
@@ -818,14 +885,45 @@ export const ScoringPage: React.FC<ScoringPageProps> = ({
                               )}
                             </td>
 
-                            {/* Điểm thẩm định (Orange / Green when confirmed) */}
-                            <td className="py-3 px-3 text-center">
-                              {canReviewEdit ? (
+                            {/* Điểm Đoàn xã chấm (Orange / Green when confirmed) */}
+                            <td className="py-3 px-2.5 text-center">
+                              {item.item_type === 'disqualifying' ? (
+                                canReviewEdit ? (
+                                  <div className="flex flex-col items-center gap-1">
+                                    <select
+                                      aria-label={`Đoàn xã đánh giá điểm liệt ${item.code}`}
+                                      value={rDraft.review_score || '0'}
+                                      onChange={(e) =>
+                                        setReviewDrafts((prev) => ({
+                                          ...prev,
+                                          [item.id]: { ...rDraft, review_score: e.target.value },
+                                        }))
+                                      }
+                                      className="px-2 py-1 rounded-lg border border-orange-300 dark:border-orange-700 bg-[var(--bg-surface)] text-xs font-semibold"
+                                    >
+                                      <option value="0">Không vi phạm</option>
+                                      <option value="1">Vi phạm (Hạ bậc)</option>
+                                    </select>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSaveReview(item.id, 0, 'disqualifying')}
+                                      disabled={savingReviewId === item.id}
+                                      className="text-[11px] font-semibold text-orange-700 dark:text-orange-300 hover:underline cursor-pointer"
+                                    >
+                                      {savingReviewId === item.id ? 'Đang lưu...' : 'Lưu'}
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <span className={`text-xs font-bold ${rDraft.review_score === '1' ? 'text-red-600' : 'text-slate-500'}`}>
+                                    {rDraft.review_score === '1' ? 'Vi phạm (Hạ bậc)' : rDraft.review_score === '0' ? 'Không' : '—'}
+                                  </span>
+                                )
+                              ) : canReviewEdit ? (
                                 <div className="flex flex-col items-center gap-1">
                                   <input
                                     type="number"
-                                    min={0}
-                                    max={item.max_score}
+                                    min={item.item_type === 'deduction' ? -30 : 0}
+                                    max={item.item_type === 'deduction' ? 0 : item.max_score}
                                     step={0.5}
                                     aria-label={`Điểm Đoàn xã chấm ${item.code}`}
                                     value={rDraft.review_score}
@@ -844,7 +942,7 @@ export const ScoringPage: React.FC<ScoringPageProps> = ({
                                   />
                                   <button
                                     type="button"
-                                    onClick={() => handleSaveReview(item.id, item.max_score)}
+                                    onClick={() => handleSaveReview(item.id, item.max_score, item.item_type || 'normal')}
                                     disabled={savingReviewId === item.id}
                                     className="text-[11px] font-semibold text-orange-700 dark:text-orange-300 hover:underline cursor-pointer"
                                   >
@@ -864,6 +962,16 @@ export const ScoringPage: React.FC<ScoringPageProps> = ({
                                   {rDraft.review_score === '' ? '—' : rDraft.review_score}
                                 </span>
                               )}
+                            </td>
+
+                            {/* Chỉ tiêu / đầu ra chính */}
+                            <td className="py-3 px-3 text-xs text-[var(--text-secondary)] whitespace-pre-line leading-relaxed">
+                              {item.target_output || item.evidence_requirement || '—'}
+                            </td>
+
+                            {/* Sản phẩm theo dõi */}
+                            <td className="py-3 px-3 text-xs text-[var(--text-secondary)] whitespace-pre-line leading-relaxed">
+                              {item.tracking_product || item.scoring_guide || '—'}
                             </td>
 
                             {/* Minh chứng */}
@@ -915,7 +1023,7 @@ export const ScoringPage: React.FC<ScoringPageProps> = ({
                           {/* Expanded Criterion Details Drawer */}
                           {expanded && (
                             <tr className="bg-[var(--bg-canvas)]/80">
-                              <td colSpan={8} className="p-4 sm:p-5">
+                              <td colSpan={10} className="p-4 sm:p-5">
                                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
                                   {/* Left Column: Guide + Round 1 Explanation + Evidence */}
                                   <div className="lg:col-span-7 space-y-4">

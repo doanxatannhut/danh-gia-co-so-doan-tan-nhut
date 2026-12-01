@@ -77,11 +77,15 @@ export async function recalculateEvaluationTotals(db: DbClient, evaluationId: nu
     self_total: string;
     review_total: string | null;
     reviewed_count: string;
+    disqualified_count: string;
   }>(
     `SELECT
-       COALESCE(SUM(es.self_score), 0)::text AS self_total,
-       CASE WHEN COUNT(es.review_score) > 0 THEN COALESCE(SUM(es.review_score), 0)::text ELSE NULL END AS review_total,
-       COUNT(es.review_score)::text AS reviewed_count
+       COALESCE(SUM(CASE WHEN ci.item_type <> 'disqualifying' THEN es.self_score ELSE 0 END), 0)::text AS self_total,
+       CASE WHEN COUNT(CASE WHEN ci.item_type = 'normal' THEN es.review_score END) > 0
+            THEN COALESCE(SUM(CASE WHEN ci.item_type <> 'disqualifying' THEN es.review_score ELSE 0 END), 0)::text
+            ELSE NULL END AS review_total,
+       COUNT(es.review_score)::text AS reviewed_count,
+       COUNT(CASE WHEN ci.item_type = 'disqualifying' AND es.review_score >= 1 THEN 1 END)::text AS disqualified_count
      FROM criteria_items ci
      LEFT JOIN evaluation_scores es
        ON es.criterion_id = ci.id AND es.evaluation_id = $1
@@ -90,14 +94,27 @@ export async function recalculateEvaluationTotals(db: DbClient, evaluationId: nu
     [evaluationId, versionId, summary.supplementaryPublished],
   );
 
-  const selfTotal = Number(scoreRes.rows[0]?.self_total ?? 0);
+  const selfTotal = Math.max(0, Number(scoreRes.rows[0]?.self_total ?? 0));
   const reviewTotal = scoreRes.rows[0]?.review_total !== null && scoreRes.rows[0]?.review_total !== undefined
-    ? Number(scoreRes.rows[0].review_total)
+    ? Math.max(0, Number(scoreRes.rows[0].review_total))
     : null;
   const officialTotal = status === 'completed' ? reviewTotal : null;
-  const classification = status === 'completed'
+  const disqualifiedCount = Number(scoreRes.rows[0]?.disqualified_count ?? 0);
+
+  let classification = status === 'completed'
     ? classifyScore(officialTotal, summary.activeMaxScore)
     : 'Chưa xếp loại';
+
+  // Điểm liệt: Hạ bậc thi đua nếu vi phạm tiêu chí điểm liệt
+  if (status === 'completed' && disqualifiedCount > 0) {
+    const ladder = ['Hoàn thành xuất sắc', 'Hoàn thành tốt', 'Hoàn thành nhiệm vụ', 'Trung bình', 'Chưa hoàn thành'];
+    const idx = ladder.indexOf(classification);
+    if (idx >= 0 && idx < ladder.length - 1) {
+      classification = `${ladder[idx + 1]} (Hạ bậc – Điểm liệt)`;
+    } else if (idx === ladder.length - 1) {
+      classification = `${classification} (Điểm liệt)`;
+    }
+  }
 
   await db.query(
     `UPDATE evaluations

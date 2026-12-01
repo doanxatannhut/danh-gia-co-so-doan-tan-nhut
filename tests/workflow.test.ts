@@ -90,7 +90,17 @@ test('1. Clean initial state: admin + 55 official unit accounts (username=Mã đ
   assert.equal(meRes.json().user.unit_code, 'CD-AP01');
 
   const initialVer = (await request('GET', '/api/scorecards', { cookie: adminCookie })).json();
-  assert.equal(initialVer.versions.length, 0);
+  assert.equal(initialVer.versions.length, 1);
+  assert.equal(initialVer.versions[0].code, 'BD-TH-GV-2026-2027');
+  assert.equal(initialVer.versions[0].points.fixedMax, 60);
+  assert.equal(initialVer.versions[0].points.supplementaryConfiguredMax, 40);
+  assert.equal(initialVer.versions[0].points.activeMaxScore, 100);
+
+  // Archive the seeded 100-pt scorecard so we can test creating & publishing a fresh 60-pt draft scorecard cleanly
+  await request('PATCH', `/api/scorecards/${initialVer.versions[0].id}/status`, {
+    cookie: adminCookie,
+    body: { status: 'archived' },
+  });
 
   // Admin creates a new scorecard version with 60 fixed pts and publishes it
   const createdVer = await request('POST', '/api/scorecards', {

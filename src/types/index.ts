@@ -65,6 +65,9 @@ export interface CriteriaItem {
   title: string;
   scoring_guide: string;
   evidence_requirement: string;
+  target_output?: string;
+  tracking_product?: string;
+  item_type?: 'normal' | 'deduction' | 'disqualifying';
   max_score: number;
   sort_order: number;
 }

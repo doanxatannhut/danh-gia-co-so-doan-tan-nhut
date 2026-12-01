@@ -1,5 +1,6 @@
 import type { DbClient } from './client.js';
 import { hashPassword } from '../auth.js';
+import { seedSchoolTeacher2026Scorecard } from './seedSchoolScorecard.js';
 
 const MOCK_USERNAMES = [
   'thamdinh',
@@ -111,4 +112,7 @@ export async function seedIfEmpty(db: DbClient): Promise<void> {
       [unit.code.toLowerCase(), defaultUnitPassHash, unit.name, unit.id],
     );
   }
+
+  // 4. Seed official 2026-2027 School Teacher Youth Union Scorecard (100 pts, 8 sections I–VIII)
+  await seedSchoolTeacher2026Scorecard(db);
 }

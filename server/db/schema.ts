@@ -72,7 +72,10 @@ export async function initSchema(db: DbClient): Promise<void> {
       title TEXT NOT NULL,
       scoring_guide TEXT NOT NULL DEFAULT '',
       evidence_requirement TEXT NOT NULL DEFAULT '',
-      max_score NUMERIC(5,2) NOT NULL CHECK (max_score > 0),
+      target_output TEXT NOT NULL DEFAULT '',
+      tracking_product TEXT NOT NULL DEFAULT '',
+      item_type TEXT NOT NULL DEFAULT 'normal' CHECK (item_type IN ('normal', 'deduction', 'disqualifying')),
+      max_score NUMERIC(5,2) NOT NULL CHECK (max_score >= 0),
       sort_order INTEGER NOT NULL DEFAULT 0
     );
 
@@ -232,5 +235,11 @@ export async function initSchema(db: DbClient): Promise<void> {
     ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS participant_name TEXT NOT NULL DEFAULT '';
     ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS unit_id INTEGER REFERENCES units(id) ON DELETE SET NULL;
     ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS unit_name TEXT NOT NULL DEFAULT '';
+
+    ALTER TABLE criteria_items ADD COLUMN IF NOT EXISTS target_output TEXT NOT NULL DEFAULT '';
+    ALTER TABLE criteria_items ADD COLUMN IF NOT EXISTS tracking_product TEXT NOT NULL DEFAULT '';
+    ALTER TABLE criteria_items ADD COLUMN IF NOT EXISTS item_type TEXT NOT NULL DEFAULT 'normal';
+    ALTER TABLE criteria_items DROP CONSTRAINT IF EXISTS criteria_items_max_score_check;
+    ALTER TABLE criteria_items ADD CONSTRAINT criteria_items_max_score_check CHECK (max_score >= 0);
   `);
 }
