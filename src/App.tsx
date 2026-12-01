@@ -100,8 +100,35 @@ function AuthenticatedApp() {
 
   if (!authChecked) {
     return (
-      <div className="min-h-screen flex items-center justify-center text-sm text-[var(--text-secondary)]">
-        Đang khởi tạo Dashboard Tuổi trẻ Tân Nhựt...
+      <div
+        role="status"
+        aria-live="polite"
+        className="min-h-screen flex items-center justify-center p-6 youth-gradient text-white"
+      >
+        <div className="w-full max-w-sm rounded-3xl bg-white/10 backdrop-blur-md border border-white/20 p-8 text-center shadow-2xl space-y-5">
+          <div className="relative w-22 h-22 mx-auto flex items-center justify-center">
+            <div className="absolute inset-0 rounded-full border-[3px] border-white/20 border-t-amber-300 animate-spin" />
+            <img
+              src="/logo-doan.png"
+              alt="Huy hiệu Đoàn TNCS Hồ Chí Minh"
+              className="w-16 h-16 object-contain drop-shadow"
+            />
+          </div>
+          <div className="space-y-1">
+            <div className="text-[11px] font-bold uppercase tracking-widest text-amber-300">
+              Đoàn TNCS Hồ Chí Minh xã Tân Nhựt
+            </div>
+            <div className="text-xl font-extrabold tracking-tight">
+              Dashboard Tuổi trẻ Tân Nhựt
+            </div>
+            <p className="text-xs text-sky-100/90">
+              Đang kết nối máy chủ và khởi tạo phiên làm việc...
+            </p>
+          </div>
+          <div className="w-full h-1.5 rounded-full bg-white/20 overflow-hidden">
+            <div className="h-full w-1/2 rounded-full bg-gradient-to-r from-amber-300 to-sky-300 animate-pulse mx-auto" />
+          </div>
+        </div>
       </div>
     );
   }

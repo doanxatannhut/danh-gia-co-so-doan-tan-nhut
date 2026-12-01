@@ -66,8 +66,28 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   if (loading && !data) {
     return (
-      <div className="card-surface p-10 text-center text-sm text-[var(--text-secondary)]">
-        Đang tải dữ liệu Dashboard Tuổi trẻ Tân Nhựt...
+      <div className="space-y-6 animate-pulse" role="status" aria-label="Đang tải Dashboard Tuổi trẻ Tân Nhựt">
+        <div className="youth-gradient rounded-2xl p-6 text-white/90 flex items-center gap-4">
+          <img src="/logo-doan.png" alt="Huy hiệu Đoàn" className="w-12 h-12 object-contain shrink-0" />
+          <div className="space-y-2 flex-1">
+            <div className="h-3 w-40 rounded bg-white/25" />
+            <div className="h-6 w-72 max-w-full rounded bg-white/30" />
+            <div className="text-xs text-sky-100">Đang đồng bộ dữ liệu Dashboard Tuổi trẻ Tân Nhựt...</div>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3">
+          {Array.from({ length: 7 }).map((_, i) => (
+            <div key={i} className="card-surface p-4 space-y-3">
+              <div className="w-9 h-9 rounded-xl bg-slate-200 dark:bg-slate-700" />
+              <div className="h-6 w-12 rounded bg-slate-200 dark:bg-slate-700" />
+              <div className="h-3 w-20 rounded bg-slate-200 dark:bg-slate-700" />
+            </div>
+          ))}
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div className="card-surface p-5 lg:col-span-5 h-72" />
+          <div className="card-surface p-5 lg:col-span-7 h-72" />
+        </div>
       </div>
     );
   }
