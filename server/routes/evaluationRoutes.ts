@@ -230,7 +230,8 @@ async function computeUnitFeeLinkStatus(db: Awaited<ReturnType<typeof getDb>>, u
     const salFee = Number(p.salaried_fee_amount ?? 5000);
     const unsalFee = Number(p.unsalaried_fee_amount ?? p.monthly_fee_amount ?? 2000);
     const totalDue = (salariedCount * salFee + unsalariedCount * unsalFee) * Number(p.months_count);
-    const remDue = Math.round((totalDue * Number(p.remittance_rate)) / 100);
+    const rate = Number(p.remittance_rate);
+    const remDue = Math.abs(rate - 33.3333) < 0.05 ? Math.round(totalDue / 3) : Math.round((totalDue * rate) / 100);
     totalRemittanceDue += remDue;
 
     const remRes = await db.query<{ total: string }>(

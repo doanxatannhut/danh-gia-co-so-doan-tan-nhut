@@ -162,7 +162,10 @@ feeRouter.post('/periods', requireAuth, requireRoles('admin', 'reviewer'), async
         ? Number(req.body.monthly_fee_amount)
         : 2000;
     const monthlyFeeAmount = unsalariedFeeAmount;
-    const remittanceRate = Number(req.body?.remittance_rate);
+    const remittanceRate =
+      req.body?.remittance_rate !== undefined && req.body?.remittance_rate !== ''
+        ? Number(req.body.remittance_rate)
+        : 33.3333;
     const applyUnitIds = Array.isArray(req.body?.apply_unit_ids)
       ? req.body.apply_unit_ids.map(Number).filter((n: number) => Number.isInteger(n) && n > 0)
       : [];
@@ -613,9 +616,12 @@ async function computeUnitFeeSummary(period: PeriodRow, unitFilterId: number | n
     }
 
     const totalRemainingCollect = Math.max(0, totalDue - totalCollected);
-    // Remittance due is calculated strictly from configured remittance_rate (NOT equated to totalCollected!)
-    const remittanceDue = Math.round((totalDue * remittanceRate) / 100);
-    const remittanceDueFromCollected = Math.round((totalCollected * remittanceRate) / 100);
+    // Remittance due defaults to exact 1/3 (33.33% / 33.3333%) of total collected base
+    const isOneThird = Math.abs(remittanceRate - 33.3333) < 0.05;
+    const remittanceDue = isOneThird ? Math.round(totalDue / 3) : Math.round((totalDue * remittanceRate) / 100);
+    const remittanceDueFromCollected = isOneThird
+      ? Math.round(totalCollected / 3)
+      : Math.round((totalCollected * remittanceRate) / 100);
 
     let remittedConfirmed = 0;
     let remittedPending = 0;
@@ -629,7 +635,8 @@ async function computeUnitFeeSummary(period: PeriodRow, unitFilterId: number | n
     }
     const remittedDeclared = remittedConfirmed + remittedPending + remittedNeedsSupplement;
     const remainingRemit = Math.max(0, remittanceDue - remittedConfirmed);
-    const completionPct = totalDue > 0 ? Math.min(100, Math.round((totalCollected / totalDue) * 100)) : 0;
+    const completionPct =
+      remittanceDue > 0 ? Math.min(100, Math.round((remittedConfirmed / remittanceDue) * 100)) : 0;
 
     const unpaidMembers = liableMembers
       .map((m) => {
@@ -642,22 +649,17 @@ async function computeUnitFeeSummary(period: PeriodRow, unitFilterId: number | n
     const docCount = docCountMap.get(u.id) ?? 0;
     const inspection = inspMap.get(u.id);
 
-    // Auto-detect 3-way reconciliation anomalies
+    // Auto-detect remittance anomalies
     const anomalies: string[] = [];
-    if (totalRemainingCollect > 0) anomalies.push(`Còn thiếu thu đoàn viên ${formatVnd(totalRemainingCollect)}`);
-    if (pendingCollect > 0) anomalies.push(`Có ${formatVnd(pendingCollect)} thu chưa xác nhận`);
-    if (remainingRemit > 0 && totalCollected > 0) anomalies.push(`Chưa nộp đủ về Đoàn xã (còn ${formatVnd(remainingRemit)})`);
+    if (remainingRemit > 0) anomalies.push(`Chưa nộp đủ về Đoàn xã (còn ${formatVnd(remainingRemit)})`);
     if (remittedPending > 0) anomalies.push(`Có ${formatVnd(remittedPending)} đã nộp chờ Đoàn xã xác nhận tiếp nhận`);
     if (remittedDeclared > 0 && docCount === 0) anomalies.push('Thiếu chứng từ xác nhận nộp');
-    if (remittedConfirmed !== remittedDueCheck(remittedConfirmed, remittanceDueFromCollected) && remittedConfirmed > 0 && remittedConfirmed < remittanceDueFromCollected) {
-      anomalies.push(`Chênh lệch giữa sổ thu & sổ tiếp nhận (${formatVnd(remittanceDueFromCollected - remittedConfirmed)})`);
-    }
     if (inspection?.unit_request_note) anomalies.push('Chi đoàn có đề nghị điều chỉnh/giải trình');
 
     const unitStatus: 'completed' | 'pending_review' | 'incomplete' =
-      totalDue > 0 && totalRemainingCollect === 0 && remainingRemit === 0
+      remittanceDue > 0 && remainingRemit === 0
         ? 'completed'
-        : remittedPending > 0 || pendingCollect > 0 || Boolean(inspection?.unit_request_note)
+        : remittedPending > 0 || Boolean(inspection?.unit_request_note)
           ? 'pending_review'
           : 'incomplete';
 

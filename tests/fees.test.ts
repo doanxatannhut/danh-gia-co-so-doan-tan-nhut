@@ -227,7 +227,7 @@ test('Fee Management: Full operational lifecycle + strict 3-role RBAC (Admin, C�
   const expectedAp01Due = (1 * 5000 + 12 * 2000) * 12; // Mặc định: 5.000đ/tháng có lương, 2.000đ/tháng không lương
   assert.equal(ap01Rec.total_due, expectedAp01Due);
   assert.equal(ap01Rec.total_collected, 24000);
-  assert.equal(ap01Rec.remittance_due, Math.round((expectedAp01Due * 33.33) / 100));
+  assert.equal(ap01Rec.remittance_due, Math.round(expectedAp01Due / 3));
   assert.equal(ap01Rec.remitted_confirmed, 8000);
   assert.ok(ap01Rec.anomalies.length > 0);
 

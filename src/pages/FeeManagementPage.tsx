@@ -888,11 +888,10 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
 
   const staffTabs: { id: FeeSubTab; label: string; icon: React.ReactNode }[] = [
     { id: 'overview', label: 'Tổng quan', icon: <LayoutGrid className="w-4 h-4" /> },
-    { id: 'collections', label: 'Sổ thu Đoàn phí', icon: <BookOpen className="w-4 h-4" /> },
-    { id: 'remittances', label: 'Sổ nộp Đoàn phí', icon: <Send className="w-4 h-4" /> },
+    { id: 'remittances', label: 'Sổ trích nộp Đoàn xã', icon: <Send className="w-4 h-4" /> },
     { id: 'periods', label: 'Theo dõi kỳ thu', icon: <CalendarRange className="w-4 h-4" /> },
     { id: 'reconciliation', label: 'Kiểm tra & đối chiếu', icon: <Scale className="w-4 h-4" /> },
-    { id: 'receipts', label: 'Phiếu thu', icon: <Receipt className="w-4 h-4" /> },
+    { id: 'receipts', label: 'Giấy biên nhận', icon: <Receipt className="w-4 h-4" /> },
     { id: 'documents', label: 'Chứng từ', icon: <FolderOpen className="w-4 h-4" /> },
     { id: 'reports', label: 'Báo cáo thống kê', icon: <FileBarChart2 className="w-4 h-4" /> },
   ];
@@ -1310,22 +1309,20 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
             {/* ==================== TAB 1: TỔNG QUAN ==================== */}
             {subTab === 'overview' && kpis && (
               <div className="space-y-5">
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
-                  <KpiCard label="ĐV thuộc diện đóng" value={String(kpis.totalLiableMembers)} />
-                  <KpiCard label="Tổng phải thu" value={formatVnd(kpis.totalDue)} />
-                  <KpiCard label="Tổng đã thu" value={formatVnd(kpis.totalCollected)} accent="emerald" />
-                  <KpiCard label="Chưa thu" value={formatVnd(kpis.totalRemainingCollect)} accent="amber" />
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+                  <KpiCard label="Tổng ĐV toàn xã" value={`${kpis.totalLiableMembers.toLocaleString('vi-VN')} ĐV`} />
+                  <KpiCard label="Tổng cơ sở thu (100%)" value={formatVnd(kpis.totalDue)} />
                   <KpiCard
-                    label="Phải nộp Đoàn xã"
+                    label="Phải trích nộp Đoàn xã (1/3)"
                     value={formatVnd(kpis.totalRemittanceDue)}
-                    sub={`Tỷ lệ phân bổ ${currentPeriod?.remittance_rate ?? 0}%`}
+                    sub="Mặc định 1/3 số Đoàn phí thu"
                     accent="blue"
                   />
                   <KpiCard label="Đã nộp Đoàn xã" value={formatVnd(kpis.totalRemitted)} accent="emerald" />
                   <KpiCard label="Còn phải nộp" value={formatVnd(kpis.totalRemainingRemit)} accent="red" />
-                  <KpiCard label="Đơn vị hoàn thành" value={String(kpis.completedUnits)} accent="emerald" />
-                  <KpiCard label="Đơn vị chưa hoàn thành" value={String(kpis.incompleteUnits)} accent="amber" />
-                  <KpiCard label="Đơn vị chờ kiểm tra" value={String(kpis.pendingUnits)} accent="blue" />
+                  <KpiCard label="Đơn vị đã nộp đủ" value={String(kpis.completedUnits)} accent="emerald" />
+                  <KpiCard label="Đơn vị chưa nộp đủ" value={String(kpis.incompleteUnits)} accent="amber" />
+                  <KpiCard label="Đơn vị chờ xác nhận" value={String(kpis.pendingUnits)} accent="blue" />
                 </div>
 
                 {/* Charts */}
@@ -1397,9 +1394,9 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                 {/* Unit progress table */}
                 <div className="card-surface p-5 space-y-3">
                   <div className="flex items-center justify-between">
-                    <h3 className="font-bold text-sm">Tỷ lệ hoàn thành theo từng Cơ sở Đoàn</h3>
+                    <h3 className="font-bold text-sm">Tình hình trích nộp Đoàn phí về Đoàn xã (1/3) theo từng Cơ sở Đoàn</h3>
                     <span className="text-xs text-[var(--text-secondary)]">
-                      Hiển thị {overview?.units?.length ?? 0} đơn vị áp dụng
+                      Hiển thị {overview?.units?.length ?? 0} đơn vị
                     </span>
                   </div>
                   <div className="overflow-x-auto max-h-[420px]">
@@ -1408,31 +1405,42 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                         <tr className="border-b border-[var(--border-subtle)] text-left uppercase text-[var(--text-secondary)]">
                           <th className="py-2.5 px-2.5">Mã ĐV</th>
                           <th className="py-2.5 px-2.5">Cơ sở Đoàn</th>
-                          <th className="py-2.5 px-2.5 text-right">ĐV</th>
-                          <th className="py-2.5 px-2.5 text-right">Phải thu</th>
-                          <th className="py-2.5 px-2.5 text-right">Đã thu</th>
-                          <th className="py-2.5 px-2.5 text-right">Phải nộp xã</th>
+                          <th className="py-2.5 px-2.5 text-center">Tổng ĐV</th>
+                          <th className="py-2.5 px-2.5 text-center">Có lương</th>
+                          <th className="py-2.5 px-2.5 text-center">Không lương</th>
+                          <th className="py-2.5 px-2.5 text-right">Tổng cơ sở thu</th>
+                          <th className="py-2.5 px-2.5 text-right">Trích nộp xã (1/3)</th>
                           <th className="py-2.5 px-2.5 text-right">Đã nộp xã</th>
-                          <th className="py-2.5 px-2.5 text-right">Hoàn thành</th>
+                          <th className="py-2.5 px-2.5 text-center">Trạng thái</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--border-subtle)]">
-                        {(overview?.units ?? []).map((u) => (
-                          <tr key={u.unit_id} className="hover:bg-[var(--bg-subtle)]/50">
-                            <td className="py-2 px-2.5 font-mono font-semibold text-[#005baa] dark:text-sky-400">{u.unit_code}</td>
-                            <td className="py-2 px-2.5 font-medium">{u.unit_name}</td>
-                            <td className="py-2 px-2.5 text-right">{u.liable_members}</td>
-                            <td className="py-2 px-2.5 text-right">{formatVnd(u.total_due)}</td>
-                            <td className="py-2 px-2.5 text-right text-emerald-700 dark:text-emerald-400">{formatVnd(u.total_collected)}</td>
-                            <td className="py-2 px-2.5 text-right">{formatVnd(u.remittance_due)}</td>
-                            <td className="py-2 px-2.5 text-right font-semibold">{formatVnd(u.remitted_confirmed)}</td>
-                            <td className="py-2 px-2.5 text-right">
-                              <span className="inline-block px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 font-semibold">
-                                {u.completion_pct}%
-                              </span>
-                            </td>
-                          </tr>
-                        ))}
+                        {(overview?.units ?? []).map((u) => {
+                          const paidFull = u.remittance_due > 0 && u.remaining_remit === 0;
+                          return (
+                            <tr key={u.unit_id} className="hover:bg-[var(--bg-subtle)]/50">
+                              <td className="py-2 px-2.5 font-mono font-semibold text-[#005baa] dark:text-sky-400">{u.unit_code}</td>
+                              <td className="py-2 px-2.5 font-medium">{u.unit_name}</td>
+                              <td className="py-2 px-2.5 text-center font-semibold">{u.liable_members}</td>
+                              <td className="py-2 px-2.5 text-center text-[#005baa] dark:text-sky-400">{u.salaried_count ?? 0}</td>
+                              <td className="py-2 px-2.5 text-center text-[var(--text-secondary)]">{u.unsalaried_count ?? 0}</td>
+                              <td className="py-2 px-2.5 text-right">{formatVnd(u.total_due)}</td>
+                              <td className="py-2 px-2.5 text-right font-semibold text-[#005baa] dark:text-sky-400">{formatVnd(u.remittance_due)}</td>
+                              <td className="py-2 px-2.5 text-right font-semibold text-emerald-700 dark:text-emerald-400">{formatVnd(u.remitted_confirmed)}</td>
+                              <td className="py-2 px-2.5 text-center">
+                                <span
+                                  className={`inline-block px-2 py-0.5 rounded-full font-semibold ${
+                                    paidFull
+                                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                  }`}
+                                >
+                                  {paidFull ? 'Đã nộp' : 'Chưa nộp'}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -1667,20 +1675,35 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
               </div>
             )}
 
-            {/* ==================== TAB 3: SỔ NỘP ĐOÀN PHÍ ==================== */}
+            {/* ==================== TAB 2: SỔ TRÍCH NỘP ĐOÀN PHÍ VỀ ĐOÀN XÃ (1/3) ==================== */}
             {subTab === 'remittances' && (
               <div className="space-y-5">
                 <div className="card-surface p-4 flex flex-wrap items-center justify-between gap-3">
-                  <div className="text-xs text-[var(--text-secondary)]">
-                    Tỷ lệ nộp về Đoàn xã của kỳ hiện tại:{' '}
-                    <strong className="text-[#005baa] dark:text-sky-400">{currentPeriod?.remittance_rate ?? 0}%</strong> trên tổng Đoàn phí (không đồng nhất với số tiền đã thu).
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative">
+                      <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-secondary)]" />
+                      <input
+                        type="text"
+                        value={searchText}
+                        onChange={(e) => setSearchText(e.target.value)}
+                        placeholder="Tìm tên Cơ sở Đoàn, mã ĐV..."
+                        className="pl-9 pr-3 py-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] text-xs w-60"
+                      />
+                    </div>
+                    <div className="text-xs text-[var(--text-secondary)]">
+                      Có lương: <strong>{formatVnd(currentPeriod?.salaried_fee_amount ?? 5000)}/th</strong> • Không lương:{' '}
+                      <strong>{formatVnd(currentPeriod?.unsalaried_fee_amount ?? 2000)}/th</strong> × {currentPeriod?.months_count ?? 6} tháng •{' '}
+                      <strong className="text-[#005baa] dark:text-sky-400">Trích nộp Đoàn xã: 1/3</strong>
+                    </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => {
+                      const defaultUnit = selectedUnitFilter || String(units[0]?.id ?? '');
+                      const summary = remittanceSummaries.find((x) => String(x.unit_id) === defaultUnit);
                       setRemitForm({
-                        unit_id: selectedUnitFilter || String(units[0]?.id ?? ''),
-                        amount: '',
+                        unit_id: defaultUnit,
+                        amount: summary ? String(summary.remaining_remit || summary.remittance_due) : '',
                         remitted_date: new Date().toISOString().slice(0, 10),
                         payment_method: 'transfer',
                         payer_name: '',
@@ -1695,40 +1718,104 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#005baa] text-white text-xs font-semibold hover:bg-[#004a8c] cursor-pointer"
                   >
                     <Plus className="w-4 h-4" />
-                    Ghi nhận nộp về Đoàn xã
+                    Ghi nhận trích nộp về Đoàn xã
                   </button>
                 </div>
 
                 <div className="card-surface p-5 space-y-3">
-                  <h3 className="font-bold text-sm">Tổng hợp nghĩa vụ nộp Đoàn phí theo Cơ sở Đoàn</h3>
-                  <div className="overflow-x-auto max-h-80">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-bold text-sm">Bảng theo dõi trích nộp Đoàn phí về Đoàn xã (mặc định 1/3 số Đoàn phí thu)</h3>
+                      <p className="text-xs text-[var(--text-secondary)]">
+                        Bấm vào <strong>Tổng ĐV</strong> để điều chỉnh số ĐV Có lương / Không lương • Bấm <strong>Ghi nhận nộp</strong> để xác nhận tiền nộp và cấp Giấy biên nhận (Biểu mẫu số 08).
+                      </p>
+                    </div>
+                  </div>
+                  <div className="overflow-x-auto max-h-[460px]">
                     <table className="w-full text-xs">
                       <thead className="sticky top-0 bg-[var(--bg-surface)]">
                         <tr className="border-b border-[var(--border-subtle)] text-left uppercase text-[var(--text-secondary)]">
-                          <th className="py-2 px-2">Đơn vị</th>
-                          <th className="py-2 px-2 text-right">Đã thu ĐV</th>
-                          <th className="py-2 px-2 text-right">Phải nộp Đoàn xã ({currentPeriod?.remittance_rate}%)</th>
-                          <th className="py-2 px-2 text-right">Đã nộp xác nhận</th>
-                          <th className="py-2 px-2 text-right">Chờ xác nhận</th>
-                          <th className="py-2 px-2 text-right">Còn phải nộp</th>
+                          <th className="py-2.5 px-2">Đơn vị</th>
+                          <th className="py-2.5 px-2 text-center">Tổng ĐV</th>
+                          <th className="py-2.5 px-2 text-center">Có lương</th>
+                          <th className="py-2.5 px-2 text-center">Không lương</th>
+                          <th className="py-2.5 px-2 text-right">Tổng cơ sở thu</th>
+                          <th className="py-2.5 px-2 text-right">Trích nộp xã (1/3)</th>
+                          <th className="py-2.5 px-2 text-right">Đã nộp xác nhận</th>
+                          <th className="py-2.5 px-2 text-right">Còn phải nộp</th>
+                          <th className="py-2.5 px-2 text-center">Trạng thái</th>
+                          <th className="py-2.5 px-2 text-right">Thao tác</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--border-subtle)]">
                         {remittanceSummaries
-                          .filter((u) => u.total_due > 0 || u.remitted_declared > 0)
-                          .map((u) => (
-                            <tr key={u.unit_id} className="hover:bg-[var(--bg-subtle)]/50">
-                              <td className="py-2 px-2 font-medium">
-                                <span className="font-mono text-[#005baa] mr-1.5">{u.unit_code}</span>
-                                {u.unit_name}
-                              </td>
-                              <td className="py-2 px-2 text-right">{formatVnd(u.total_collected)}</td>
-                              <td className="py-2 px-2 text-right font-semibold">{formatVnd(u.remittance_due)}</td>
-                              <td className="py-2 px-2 text-right text-emerald-700 dark:text-emerald-400 font-semibold">{formatVnd(u.remitted_confirmed)}</td>
-                              <td className="py-2 px-2 text-right text-amber-600">{formatVnd(u.remitted_pending)}</td>
-                              <td className="py-2 px-2 text-right text-red-600 font-semibold">{formatVnd(u.remaining_remit)}</td>
-                            </tr>
-                          ))}
+                          .filter((u) => {
+                            const q = searchText.trim().toLowerCase();
+                            if (!q) return true;
+                            return u.unit_name.toLowerCase().includes(q) || u.unit_code.toLowerCase().includes(q);
+                          })
+                          .map((u) => {
+                            const paidFull = u.remittance_due > 0 && u.remaining_remit === 0;
+                            return (
+                              <tr key={u.unit_id} className="hover:bg-[var(--bg-subtle)]/50">
+                                <td className="py-2 px-2 font-medium">
+                                  <span className="font-mono text-[#005baa] dark:text-sky-400 mr-1.5">{u.unit_code}</span>
+                                  {u.unit_name}
+                                </td>
+                                <td className="py-2 px-2 text-center">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUpdateMemberCount(u)}
+                                    title="Bấm để sửa số ĐV có lương & không lương"
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[var(--bg-subtle)] hover:bg-[#005baa]/10 hover:text-[#005baa] font-bold cursor-pointer"
+                                  >
+                                    <Users className="w-3 h-3" />
+                                    {u.liable_members}
+                                  </button>
+                                </td>
+                                <td className="py-2 px-2 text-center font-semibold text-[#005baa] dark:text-sky-400">{u.salaried_count ?? 0}</td>
+                                <td className="py-2 px-2 text-center text-[var(--text-secondary)]">{u.unsalaried_count ?? 0}</td>
+                                <td className="py-2 px-2 text-right">{formatVnd(u.total_due)}</td>
+                                <td className="py-2 px-2 text-right font-semibold text-[#005baa] dark:text-sky-400">{formatVnd(u.remittance_due)}</td>
+                                <td className="py-2 px-2 text-right text-emerald-700 dark:text-emerald-400 font-semibold">{formatVnd(u.remitted_confirmed)}</td>
+                                <td className="py-2 px-2 text-right text-red-600 font-semibold">{formatVnd(u.remaining_remit)}</td>
+                                <td className="py-2 px-2 text-center">
+                                  <span
+                                    className={`inline-block px-2 py-0.5 rounded-full font-semibold ${
+                                      paidFull
+                                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                        : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                    }`}
+                                  >
+                                    {paidFull ? 'Đã nộp' : 'Chưa nộp'}
+                                  </span>
+                                </td>
+                                <td className="py-2 px-2 text-right whitespace-nowrap">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRemitForm({
+                                        unit_id: String(u.unit_id),
+                                        amount: String(u.remaining_remit > 0 ? u.remaining_remit : u.remittance_due),
+                                        remitted_date: new Date().toISOString().slice(0, 10),
+                                        payment_method: 'transfer',
+                                        payer_name: '',
+                                        payer_cccd: '',
+                                        payer_cccd_date: '',
+                                        receiver_name: user.full_name,
+                                        status: 'confirmed',
+                                        note: '',
+                                      });
+                                      setShowRemitModal(true);
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg bg-[#005baa] text-white font-semibold hover:bg-[#004a8c] cursor-pointer"
+                                  >
+                                    Ghi nhận nộp
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
                       </tbody>
                     </table>
                   </div>
