@@ -45,8 +45,13 @@ async function resolveDefaultVersionId(): Promise<number | null> {
 
 async function ensureEvaluationsExist(versionId: number): Promise<void> {
   const db = await getDb();
+  const vRes = await db.query<{ unit_type: string }>('SELECT unit_type FROM scorecard_versions WHERE id = $1', [versionId]);
+  const blockType = vRes.rows[0]?.unit_type ?? 'all';
   const points = await getVersionPointSummary(db, versionId);
-  const units = await db.query<{ id: number }>('SELECT id FROM units WHERE active = TRUE');
+  const units =
+    blockType && blockType !== 'all'
+      ? await db.query<{ id: number }>('SELECT id FROM units WHERE active = TRUE AND unit_type = $1', [blockType])
+      : await db.query<{ id: number }>('SELECT id FROM units WHERE active = TRUE');
   for (const u of units.rows) {
     await db.query(
       `INSERT INTO evaluations (version_id, unit_id, status, active_max_score)
@@ -125,8 +130,9 @@ evaluationRouter.get('/dashboard', requireAuth, async (req, res) => {
        FROM evaluations e
        JOIN units u ON u.id = e.unit_id
        WHERE e.version_id = $1
+         AND ($3 = 'all' OR u.unit_type = $3)
        ORDER BY COALESCE(e.official_total, e.review_total, e.self_total) DESC, u.code ASC`,
-      [versionId, points.supplementaryPublished],
+      [versionId, points.supplementaryPublished, String(version.unit_type ?? 'all')],
     );
 
     const allRows = evalsRes.rows.map((r) => {

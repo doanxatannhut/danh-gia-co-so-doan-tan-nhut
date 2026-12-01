@@ -414,7 +414,10 @@ export async function seedSchoolTeacher2026Scorecard(db: DbClient): Promise<void
     'SELECT id FROM scorecard_versions WHERE code = $1',
     [code],
   );
-  if (existing.rows.length > 0) return;
+  if (existing.rows.length > 0) {
+    await db.query(`UPDATE scorecard_versions SET unit_type = 'truong_hoc' WHERE code = $1 AND unit_type = 'all'`, [code]);
+    return;
+  }
 
   const adminRes = await db.query<{ id: number }>(
     `SELECT id FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1`,
@@ -423,9 +426,9 @@ export async function seedSchoolTeacher2026Scorecard(db: DbClient): Promise<void
 
   const verRes = await db.query<{ id: number }>(
     `INSERT INTO scorecard_versions
-      (code, title, year, period, version_number, status, fixed_max_cap, supplementary_max_cap, supplementary_published, supplementary_published_at, published_at, created_by)
+      (code, title, year, period, version_number, status, unit_type, fixed_max_cap, supplementary_max_cap, supplementary_published, supplementary_published_at, published_at, created_by)
      VALUES
-      ($1, $2, 2026, $3, 1, 'published', 60, 40, TRUE, NOW(), NOW(), $4)
+      ($1, $2, 2026, $3, 1, 'published', 'truong_hoc', 60, 40, TRUE, NOW(), NOW(), $4)
      RETURNING id`,
     [
       code,

@@ -50,6 +50,13 @@ export function formatScore(val: number | null | undefined): string {
   return Number.isInteger(val) ? String(val) : val.toFixed(1);
 }
 
+export const SCORECARD_BLOCK_LABELS: Record<string, string> = {
+  dia_ban_dan_cu: 'Khối Địa bàn dân cư',
+  co_quan: 'Khối Cơ quan hành chính',
+  truong_hoc: 'Khối Trường học',
+  all: 'Tất cả các khối',
+};
+
 export const STATUS_META: Record<
   EvaluationStatus,
   { label: string; badgeClass: string; dotClass: string }

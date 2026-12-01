@@ -27,12 +27,15 @@ export interface PointSummary {
   unconfiguredSupplementary: number;
 }
 
+export type ScorecardUnitType = 'all' | 'dia_ban_dan_cu' | 'co_quan' | 'truong_hoc';
+
 export interface ScorecardVersion {
   id: number;
   code: string;
   title: string;
   year: number;
   period: string;
+  unit_type?: ScorecardUnitType;
   version_number: number;
   status: 'draft' | 'published' | 'archived';
   fixed_max_cap: number;

@@ -363,6 +363,7 @@ export async function initSchema(db: DbClient): Promise<void> {
       UNIQUE (period_id, unit_id)
     );
 
+    ALTER TABLE scorecard_versions ADD COLUMN IF NOT EXISTS unit_type TEXT NOT NULL DEFAULT 'all';
     ALTER TABLE fee_remittances ADD COLUMN IF NOT EXISTS payer_cccd TEXT NOT NULL DEFAULT '';
     ALTER TABLE fee_remittances ADD COLUMN IF NOT EXISTS payer_cccd_date TEXT NOT NULL DEFAULT '';
     ALTER TABLE fee_receipts ADD COLUMN IF NOT EXISTS payer_cccd TEXT NOT NULL DEFAULT '';

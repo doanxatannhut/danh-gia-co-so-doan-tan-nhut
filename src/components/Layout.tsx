@@ -17,7 +17,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import type { AuthUser, ScorecardVersion } from '../types';
-import { ROLE_LABELS } from '../utils/api';
+import { ROLE_LABELS, SCORECARD_BLOCK_LABELS } from '../utils/api';
 
 export type NavTab = 'dashboard' | 'scoring' | 'fees' | 'criteria' | 'attendance' | 'users' | 'reports' | 'audit';
 
@@ -209,7 +209,7 @@ export const Layout: React.FC<LayoutProps> = ({
                 >
                   {versions.map((v) => (
                     <option key={v.id} value={v.id}>
-                      {v.year} – {v.period} ({v.status === 'published' ? 'Đang áp dụng' : v.status === 'draft' ? 'Nháp' : 'Lưu trữ'})
+                      [{SCORECARD_BLOCK_LABELS[v.unit_type ?? 'all'] ?? 'Tất cả'}] {v.year} – {v.period} ({v.status === 'published' ? 'Đang áp dụng' : v.status === 'draft' ? 'Nháp' : 'Lưu trữ'})
                     </option>
                   ))}
                 </select>

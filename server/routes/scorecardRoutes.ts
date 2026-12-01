@@ -39,16 +39,43 @@ async function checkCanModifySection(versionId: number, sectionType: 'fixed' | '
   return null;
 }
 
-// List all scorecard versions
-scorecardRouter.get('/', requireAuth, async (_req, res) => {
+const VALID_UNIT_TYPES = new Set(['all', 'dia_ban_dan_cu', 'co_quan', 'truong_hoc']);
+
+function normalizeUnitType(raw: unknown, fallback = 'all'): string {
+  const val = String(raw ?? '').trim();
+  return VALID_UNIT_TYPES.has(val) ? val : fallback;
+}
+
+// List all scorecard versions (filtered by block for Chi đoàn or optional ?unitType=)
+scorecardRouter.get('/', requireAuth, async (req, res) => {
   try {
     const db = await getDb();
+    let filterType = req.query.unitType ? normalizeUnitType(req.query.unitType, '') : '';
+    let unitRoleType = '';
+
+    if (req.user!.role === 'unit' && req.user!.unit_id) {
+      const uRes = await db.query<{ unit_type: string }>('SELECT unit_type FROM units WHERE id = $1', [req.user!.unit_id]);
+      unitRoleType = uRes.rows[0]?.unit_type ?? '';
+    }
+
+    const params: unknown[] = [];
+    const conds: string[] = [];
+    if (unitRoleType) {
+      params.push(unitRoleType);
+      conds.push(`(unit_type = 'all' OR unit_type = $${params.length})`);
+    } else if (filterType && filterType !== 'all') {
+      params.push(filterType);
+      conds.push(`unit_type = $${params.length}`);
+    }
+    const where = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
+
     const versionsRes = await db.query<{
       id: number;
       code: string;
       title: string;
       year: number;
       period: string;
+      unit_type: string;
       version_number: number;
       status: string;
       fixed_max_cap: string;
@@ -58,7 +85,8 @@ scorecardRouter.get('/', requireAuth, async (_req, res) => {
       published_at: string | null;
       created_at: string;
     }>(
-      `SELECT * FROM scorecard_versions ORDER BY year DESC, version_number DESC, id DESC`,
+      `SELECT * FROM scorecard_versions ${where} ORDER BY year DESC, version_number DESC, id DESC`,
+      params,
     );
 
     const enriched = await Promise.all(
@@ -123,12 +151,13 @@ scorecardRouter.get('/:id', requireAuth, async (req, res) => {
   }
 });
 
-// Create new scorecard version (Admin only)
+// Create new scorecard version (Admin / Reviewer)
 scorecardRouter.post('/', requireAuth, requireRoles('admin', 'reviewer'), async (req, res) => {
   try {
     const title = String(req.body?.title ?? '').trim();
     const year = Number(req.body?.year);
     const period = String(req.body?.period ?? '').trim();
+    const unitType = normalizeUnitType(req.body?.unit_type, 'all');
     if (!title || !year || !period) {
       res.status(400).json({ error: 'Vui lòng nhập đầy đủ tên bảng điểm, năm và đợt đánh giá.' });
       return;
@@ -143,9 +172,9 @@ scorecardRouter.post('/', requireAuth, requireRoles('admin', 'reviewer'), async 
     const code = `BD-${year}-V${nextVersion}-${Date.now().toString().slice(-3)}`;
 
     const created = await db.query<{ id: number }>(
-      `INSERT INTO scorecard_versions (code, title, year, period, version_number, status, fixed_max_cap, supplementary_max_cap, supplementary_published, created_by)
-       VALUES ($1, $2, $3, $4, $5, 'draft', 60, 40, FALSE, $6) RETURNING *`,
-      [code, title, year, period, nextVersion, req.user!.id],
+      `INSERT INTO scorecard_versions (code, title, year, period, unit_type, version_number, status, fixed_max_cap, supplementary_max_cap, supplementary_published, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, 'draft', 60, 40, FALSE, $7) RETURNING *`,
+      [code, title, year, period, unitType, nextVersion, req.user!.id],
     );
 
     await writeAuditLog({
@@ -153,13 +182,45 @@ scorecardRouter.post('/', requireAuth, requireRoles('admin', 'reviewer'), async 
       action: 'CREATE_SCORECARD',
       entityType: 'scorecard_version',
       entityId: created.rows[0].id,
-      summary: `Tạo phiên bản bảng điểm mới: ${title} (Năm ${year})`,
+      summary: `Tạo phiên bản bảng điểm mới: ${title} (Năm ${year}, khối: ${unitType})`,
     });
 
     res.status(201).json({ version: created.rows[0] });
   } catch (err) {
     console.error('Create scorecard error:', err);
     res.status(500).json({ error: 'Không thể tạo phiên bản bảng điểm mới.' });
+  }
+});
+
+// Update block classification (unit_type) of an existing scorecard version
+scorecardRouter.patch('/:id/unit-type', requireAuth, requireRoles('admin', 'reviewer'), async (req, res) => {
+  try {
+    const versionId = Number(req.params.id);
+    const unitType = normalizeUnitType(req.body?.unit_type, '');
+    if (!unitType) {
+      res.status(400).json({ error: 'Khối áp dụng không hợp lệ.' });
+      return;
+    }
+    const db = await getDb();
+    const updated = await db.query<{ id: number; code: string; title: string; unit_type: string }>(
+      `UPDATE scorecard_versions SET unit_type = $1, updated_at = NOW() WHERE id = $2 RETURNING id, code, title, unit_type`,
+      [unitType, versionId],
+    );
+    if (updated.rows.length === 0) {
+      res.status(404).json({ error: 'Không tìm thấy phiên bản bảng điểm.' });
+      return;
+    }
+    await writeAuditLog({
+      user: req.user!,
+      action: 'UPDATE_SCORECARD_BLOCK',
+      entityType: 'scorecard_version',
+      entityId: versionId,
+      summary: `Phân loại bảng điểm ${updated.rows[0].code} sang khối "${unitType}"`,
+    });
+    res.json({ version: updated.rows[0] });
+  } catch (err) {
+    console.error('Update scorecard unit_type error:', err);
+    res.status(500).json({ error: 'Không thể cập nhật khối áp dụng của bảng điểm.' });
   }
 });
 
@@ -226,7 +287,7 @@ scorecardRouter.post('/:id/clone', requireAuth, requireRoles('admin', 'reviewer'
   try {
     const sourceId = Number(req.params.id);
     const db = await getDb();
-    const srcRes = await db.query<{ title: string; year: number; period: string }>(
+    const srcRes = await db.query<{ title: string; year: number; period: string; unit_type: string }>(
       'SELECT * FROM scorecard_versions WHERE id = $1',
       [sourceId],
     );
@@ -239,6 +300,7 @@ scorecardRouter.post('/:id/clone', requireAuth, requireRoles('admin', 'reviewer'
     const targetYear = Number(req.body?.year) || source.year + 1;
     const targetPeriod = String(req.body?.period ?? '').trim() || `Đợt tổng kết năm ${targetYear}`;
     const targetTitle = String(req.body?.title ?? '').trim() || `Bảng điểm đánh giá Cơ sở Đoàn năm ${targetYear} – ${targetPeriod}`;
+    const targetUnitType = normalizeUnitType(req.body?.unit_type, source.unit_type || 'all');
     const includeSupplementary = Boolean(req.body?.includeSupplementary ?? false);
 
     const verCountRes = await db.query<{ max_ver: string }>(
@@ -250,10 +312,10 @@ scorecardRouter.post('/:id/clone', requireAuth, requireRoles('admin', 'reviewer'
 
     const newVerRes = await db.query<{ id: number }>(
       `INSERT INTO scorecard_versions
-        (code, title, year, period, version_number, status, fixed_max_cap, supplementary_max_cap, supplementary_published, cloned_from_id, created_by)
-       VALUES ($1, $2, $3, $4, $5, 'draft', 60, 40, FALSE, $6, $7)
+        (code, title, year, period, unit_type, version_number, status, fixed_max_cap, supplementary_max_cap, supplementary_published, cloned_from_id, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, 'draft', 60, 40, FALSE, $7, $8)
        RETURNING *`,
-      [code, targetTitle, targetYear, targetPeriod, nextVersion, sourceId, req.user!.id],
+      [code, targetTitle, targetYear, targetPeriod, targetUnitType, nextVersion, sourceId, req.user!.id],
     );
     const newVersionId = newVerRes.rows[0].id;
 

@@ -16,9 +16,10 @@ import type {
   CriteriaGroup,
   CriteriaItem,
   PointSummary,
+  ScorecardUnitType,
   ScorecardVersion,
 } from '../types';
-import { apiFetch, formatDateTime } from '../utils/api';
+import { apiFetch, formatDateTime, SCORECARD_BLOCK_LABELS } from '../utils/api';
 
 interface CriteriaManagerPageProps {
   versions: ScorecardVersion[];
@@ -48,15 +49,22 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
 
-  // Modals
+  // Modals & block filter
+  const [blockFilter, setBlockFilter] = useState<'all' | 'dia_ban_dan_cu' | 'co_quan' | 'truong_hoc'>('all');
   const [showNewVersion, setShowNewVersion] = useState(false);
-  const [newVerForm, setNewVerForm] = useState({ title: '', year: new Date().getFullYear(), period: `Đợt tổng kết năm ${new Date().getFullYear()}` });
+  const [newVerForm, setNewVerForm] = useState({
+    title: '',
+    year: new Date().getFullYear(),
+    period: `Đợt tổng kết năm ${new Date().getFullYear()}`,
+    unit_type: 'dia_ban_dan_cu' as ScorecardUnitType,
+  });
 
   const [showCloneModal, setShowCloneModal] = useState(false);
   const [cloneForm, setCloneForm] = useState({
     year: 2027,
     period: 'Đợt tổng kết năm 2027',
     title: '',
+    unit_type: 'all' as ScorecardUnitType,
     includeSupplementary: false,
   });
 
@@ -169,7 +177,12 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
         body: JSON.stringify(newVerForm),
       });
       setShowNewVersion(false);
-      setNewVerForm({ title: '', year: new Date().getFullYear(), period: `Đợt tổng kết năm ${new Date().getFullYear()}` });
+      setNewVerForm({
+        title: '',
+        year: new Date().getFullYear(),
+        period: `Đợt tổng kết năm ${new Date().getFullYear()}`,
+        unit_type: 'dia_ban_dan_cu',
+      });
       onSelectVersion(res.version.id);
       onVersionsChanged();
       showToastMsg(`Đã tạo phiên bản bảng điểm mới (${res.version.code}).`);
@@ -177,6 +190,21 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
       setError(err instanceof Error ? err.message : 'Lỗi tạo phiên bản bảng điểm.');
     } finally {
       setCreatingVersion(false);
+    }
+  }
+
+  async function handleUpdateBlock(versionId: number, unitType: ScorecardUnitType) {
+    setError('');
+    try {
+      await apiFetch(`/api/scorecards/${versionId}/unit-type`, {
+        method: 'PATCH',
+        body: JSON.stringify({ unit_type: unitType }),
+      });
+      await loadDetail(versionId);
+      onVersionsChanged();
+      showToastMsg(`Đã phân loại bảng điểm sang "${SCORECARD_BLOCK_LABELS[unitType]}".`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể cập nhật khối áp dụng.');
     }
   }
 
@@ -458,6 +486,17 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
                     ? 'Ngừng áp dụng (Lưu trữ)'
                     : 'Bản nháp'}
               </span>
+              <select
+                aria-label="Phân loại khối áp dụng"
+                value={version.unit_type ?? 'all'}
+                onChange={(e) => handleUpdateBlock(version.id, e.target.value as ScorecardUnitType)}
+                className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-800 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-200 dark:border-indigo-800 cursor-pointer"
+              >
+                <option value="dia_ban_dan_cu">Khối Địa bàn dân cư</option>
+                <option value="co_quan">Khối Cơ quan hành chính</option>
+                <option value="truong_hoc">Khối Trường học</option>
+                <option value="all">Tất cả các khối</option>
+              </select>
               <span className="text-xs text-[var(--text-secondary)]">
                 • {activeEvaluations} hồ sơ đang đánh giá
               </span>
@@ -483,6 +522,7 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
                   year: version.year + 1,
                   period: `Đợt tổng kết năm ${version.year + 1}`,
                   title: `Bảng điểm đánh giá Cơ sở Đoàn năm ${version.year + 1}`,
+                  unit_type: version.unit_type ?? 'all',
                   includeSupplementary: false,
                 });
                 setShowCloneModal(true);
@@ -761,12 +801,38 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
 
       {/* Version History Table */}
       <div className="card-surface p-5 space-y-3">
-        <h2 className="text-sm font-bold">Danh sách các phiên bản bảng điểm</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-sm font-bold">Danh sách các phiên bản bảng điểm theo từng khối</h2>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'all', label: 'Tất cả khối' },
+                { id: 'dia_ban_dan_cu', label: 'Khối Địa bàn dân cư' },
+                { id: 'co_quan', label: 'Khối Cơ quan hành chính' },
+                { id: 'truong_hoc', label: 'Khối Trường học' },
+              ] as const
+            ).map((b) => (
+              <button
+                key={b.id}
+                type="button"
+                onClick={() => setBlockFilter(b.id)}
+                className={`px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  blockFilter === b.id
+                    ? 'bg-[#005baa] text-white'
+                    : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {b.label}
+              </button>
+            ))}
+          </div>
+        </div>
         <div className="overflow-x-auto">
           <table className="w-full text-xs sm:text-sm text-left border-collapse">
             <thead>
               <tr className="bg-[var(--bg-subtle)] text-[var(--text-secondary)] text-xs uppercase">
                 <th className="py-2.5 px-3">Mã</th>
+                <th className="py-2.5 px-3">Khối áp dụng</th>
                 <th className="py-2.5 px-3">Tên bảng điểm</th>
                 <th className="py-2.5 px-3 text-center">Năm</th>
                 <th className="py-2.5 px-3 text-center">Cố định / Bổ sung</th>
@@ -775,38 +841,45 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]">
-              {versions.map((v) => (
-                <tr key={v.id} className={v.id === version.id ? 'bg-blue-50/60 dark:bg-blue-950/20' : ''}>
-                  <td className="py-2.5 px-3 font-mono font-bold text-xs">{v.code}</td>
-                  <td className="py-2.5 px-3 font-medium">{v.title}</td>
-                  <td className="py-2.5 px-3 text-center">{v.year}</td>
-                  <td className="py-2.5 px-3 text-center">
-                    {v.points ? `${v.points.fixedMax}/60 • ${v.points.supplementaryConfiguredMax}/40` : '—'}
-                  </td>
-                  <td className="py-2.5 px-3 text-center">
-                    {v.status === 'published' ? 'Đang áp dụng' : v.status === 'draft' ? 'Nháp' : 'Lưu trữ'}
-                  </td>
-                  <td className="py-2.5 px-3 text-right">
-                    <div className="inline-flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onSelectVersion(v.id)}
-                        className="text-xs font-semibold text-[#005baa] dark:text-sky-400 hover:underline cursor-pointer"
-                      >
-                        {v.id === version.id ? 'Đang xem' : 'Quản lý'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteVersion(v)}
-                        className="p-1 rounded hover:bg-red-100 dark:hover:bg-red-950/50 text-red-600 cursor-pointer"
-                        title="Xóa phiên bản bảng điểm"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
+              {versions
+                .filter((v) => blockFilter === 'all' || (v.unit_type ?? 'all') === blockFilter)
+                .map((v) => (
+                  <tr key={v.id} className={v.id === version.id ? 'bg-blue-50/60 dark:bg-blue-950/20' : ''}>
+                    <td className="py-2.5 px-3 font-mono font-bold text-xs">{v.code}</td>
+                    <td className="py-2.5 px-3 whitespace-nowrap">
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200">
+                        {SCORECARD_BLOCK_LABELS[v.unit_type ?? 'all'] ?? 'Tất cả các khối'}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 font-medium">{v.title}</td>
+                    <td className="py-2.5 px-3 text-center">{v.year}</td>
+                    <td className="py-2.5 px-3 text-center">
+                      {v.points ? `${v.points.fixedMax}/60 • ${v.points.supplementaryConfiguredMax}/40` : '—'}
+                    </td>
+                    <td className="py-2.5 px-3 text-center">
+                      {v.status === 'published' ? 'Đang áp dụng' : v.status === 'draft' ? 'Nháp' : 'Lưu trữ'}
+                    </td>
+                    <td className="py-2.5 px-3 text-right">
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onSelectVersion(v.id)}
+                          className="text-xs font-semibold text-[#005baa] dark:text-sky-400 hover:underline cursor-pointer"
+                        >
+                          {v.id === version.id ? 'Đang xem' : 'Quản lý'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteVersion(v)}
+                          className="p-1 rounded hover:bg-red-100 dark:hover:bg-red-950/50 text-red-600 cursor-pointer"
+                          title="Xóa phiên bản bảng điểm"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
             </tbody>
           </table>
         </div>
@@ -818,6 +891,19 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
           <form onSubmit={handleCreateVersion} className="card-surface max-w-md w-full p-6 space-y-4">
             <h3 className="text-lg font-bold">Tạo phiên bản bảng điểm mới</h3>
             <div className="space-y-3 text-sm">
+              <div>
+                <label className="block font-medium mb-1">Khối áp dụng *</label>
+                <select
+                  value={newVerForm.unit_type}
+                  onChange={(e) => setNewVerForm({ ...newVerForm, unit_type: e.target.value as ScorecardUnitType })}
+                  className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
+                >
+                  <option value="dia_ban_dan_cu">Khối Địa bàn dân cư</option>
+                  <option value="co_quan">Khối Cơ quan hành chính</option>
+                  <option value="truong_hoc">Khối Trường học</option>
+                  <option value="all">Dùng chung tất cả các khối</option>
+                </select>
+              </div>
               <div>
                 <label className="block font-medium mb-1">Tên bảng điểm *</label>
                 <input
@@ -866,6 +952,19 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
           <form onSubmit={handleCloneVersion} className="card-surface max-w-md w-full p-6 space-y-4">
             <h3 className="text-lg font-bold">Sao chép bộ tiêu chí sang phiên bản mới</h3>
             <div className="space-y-3 text-sm">
+              <div>
+                <label className="block font-medium mb-1">Khối áp dụng *</label>
+                <select
+                  value={cloneForm.unit_type}
+                  onChange={(e) => setCloneForm({ ...cloneForm, unit_type: e.target.value as ScorecardUnitType })}
+                  className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
+                >
+                  <option value="dia_ban_dan_cu">Khối Địa bàn dân cư</option>
+                  <option value="co_quan">Khối Cơ quan hành chính</option>
+                  <option value="truong_hoc">Khối Trường học</option>
+                  <option value="all">Dùng chung tất cả các khối</option>
+                </select>
+              </div>
               <div>
                 <label className="block font-medium mb-1">Tên phiên bản mới *</label>
                 <input
