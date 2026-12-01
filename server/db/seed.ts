@@ -101,16 +101,45 @@ export async function seedIfEmpty(db: DbClient): Promise<void> {
   }
 
   // Ensure every active Cơ sở Đoàn has a direct login account (username = lower(code), password = Bcda@1234)
+  // and at least 5 youth union members (đoàn viên) if none exist yet
+  const SURNAMES = ['Nguyễn', 'Trần', 'Lê', 'Phạm', 'Huỳnh', 'Phan', 'Võ', 'Đặng', 'Bùi', 'Đỗ', 'Hồ', 'Ngô', 'Dương', 'Lý'];
+  const MIDDLE_NAMES = ['Văn', 'Thị', 'Minh', 'Hoàng', 'Thanh', 'Ngọc', 'Quốc', 'Gia', 'Bảo', 'Thu', 'Anh', 'Khánh'];
+  const GIVEN_NAMES = ['An', 'Bình', 'Châu', 'Dũng', 'Hân', 'Huy', 'Khang', 'Linh', 'Long', 'My', 'Nam', 'Ngân', 'Phúc', 'Quân', 'Thảo', 'Trang', 'Tuấn', 'Vy', 'Yến', 'Khoa'];
+  const POSITIONS = ['Bí thư Chi đoàn', 'Phó Bí thư Chi đoàn', 'Ủy viên BCH', 'Đoàn viên', 'Đoàn viên'];
+
   const allUnits = await db.query<{ id: number; code: string; name: string }>(
-    `SELECT id, code, name FROM units WHERE active = TRUE`,
+    `SELECT id, code, name FROM units WHERE active = TRUE ORDER BY id ASC`,
   );
-  for (const unit of allUnits.rows) {
+  for (let uIdx = 0; uIdx < allUnits.rows.length; uIdx++) {
+    const unit = allUnits.rows[uIdx];
     await db.query(
       `INSERT INTO users (username, password_hash, full_name, role, unit_id, title, active)
        VALUES ($1, $2, $3, 'unit', $4, 'Tài khoản Cơ sở Đoàn', TRUE)
        ON CONFLICT (username) DO NOTHING`,
       [unit.code.toLowerCase(), defaultUnitPassHash, unit.name, unit.id],
     );
+
+    const mCntRes = await db.query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM youth_members WHERE unit_id = $1 AND active = TRUE`,
+      [unit.id],
+    );
+    if (Number(mCntRes.rows[0]?.cnt ?? 0) === 0) {
+      for (let i = 0; i < 5; i++) {
+        const seedIdx = uIdx * 5 + i;
+        const fullName = `${SURNAMES[seedIdx % SURNAMES.length]} ${MIDDLE_NAMES[(seedIdx * 3 + i) % MIDDLE_NAMES.length]} ${GIVEN_NAMES[(seedIdx * 7 + i * 2) % GIVEN_NAMES.length]}`;
+        const memberCode = `DV-${unit.code}-${String(i + 1).padStart(2, '0')}`;
+        const dobYear = 1998 + ((seedIdx + i) % 10);
+        const dobMonth = String(((seedIdx + i) % 12) + 1).padStart(2, '0');
+        const dobDay = String(((seedIdx * 3 + i) % 27) + 1).padStart(2, '0');
+        const dob = `${dobYear}-${dobMonth}-${dobDay}`;
+        await db.query(
+          `INSERT INTO youth_members (unit_id, member_code, full_name, dob, phone, join_date, position, fee_exempt, active)
+           VALUES ($1, $2, $3, $4, '', '2024-03-26', $5, FALSE, TRUE)`,
+          [unit.id, memberCode, fullName, dob, POSITIONS[i]],
+        );
+      }
+      await db.query(`UPDATE units SET member_count = 5 WHERE id = $1`, [unit.id]);
+    }
   }
 
   // 4. Seed official 2026-2027 School Teacher Youth Union Scorecard (100 pts, 8 sections I–VIII)

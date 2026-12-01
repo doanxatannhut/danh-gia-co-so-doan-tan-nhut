@@ -203,7 +203,7 @@ test('Fee Management: Full operational lifecycle + strict 3-role RBAC (Admin, CÃ
   assert.equal(pdfRcRes.status, 200);
   assert.ok(String(pdfRcRes.headers['content-type']).includes('application/pdf'));
 
-  // 5. Remittance ratio check: CD-AP01 has 2 liable members => totalDue = 48,000 => remittanceDue (33.33%) = 15,998 (NOT 24,000!)
+  // 5. Remittance ratio check: CD-AP01 has 5 seeded + 2 added = 7 liable members => totalDue = 168,000 => remittanceDue (33.33%) = 55,994 (NOT 24,000!)
   const remPost = await request('POST', '/api/fees/remittances', {
     cookie: reviewerCookie,
     body: {
@@ -221,9 +221,10 @@ test('Fee Management: Full operational lifecycle + strict 3-role RBAC (Admin, CÃ
   const recRes = await request('GET', `/api/fees/reconciliation?periodId=${periodId}`, { cookie: reviewerCookie });
   assert.equal(recRes.status, 200);
   const ap01Rec = recRes.json().rows.find((r: any) => r.unit_id === ap01.id);
-  assert.equal(ap01Rec.total_due, 48000);
+  assert.equal(ap01Rec.liable_members, 7);
+  assert.equal(ap01Rec.total_due, 7 * 24000);
   assert.equal(ap01Rec.total_collected, 24000);
-  assert.equal(ap01Rec.remittance_due, Math.round((48000 * 33.33) / 100));
+  assert.equal(ap01Rec.remittance_due, Math.round((7 * 24000 * 33.33) / 100));
   assert.equal(ap01Rec.remitted_confirmed, 8000);
   assert.ok(ap01Rec.anomalies.length > 0);
 
