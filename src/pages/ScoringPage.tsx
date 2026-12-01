@@ -309,10 +309,12 @@ export const ScoringPage: React.FC<ScoringPageProps> = ({
     criterionId: number,
     maxScore: number,
     itemType: 'normal' | 'deduction' | 'disqualifying' = 'normal',
+    overrideScore?: string,
   ) {
     const draft = reviewDrafts[criterionId];
     const selfVal = selfDrafts[criterionId]?.self_score !== '' ? Number(selfDrafts[criterionId]?.self_score) : null;
-    const revVal = draft.review_score === '' ? null : Number(draft.review_score);
+    const rawScore = overrideScore !== undefined ? overrideScore : draft.review_score;
+    const revVal = rawScore === '' ? null : Number(rawScore);
 
     if (revVal !== null && Number.isNaN(revVal)) {
       setError('Giá trị điểm Đoàn xã chấm không hợp lệ.');
@@ -328,7 +330,13 @@ export const ScoringPage: React.FC<ScoringPageProps> = ({
         return;
       }
     }
-    if (revVal !== null && selfVal !== null && revVal !== selfVal && !draft.adjustment_reason.trim()) {
+    const effectiveReason =
+      itemType === 'disqualifying'
+        ? draft.adjustment_reason.trim() ||
+          (revVal === 0 ? 'Xác nhận đã hoàn thành tiêu chí điểm liệt' : 'Đánh dấu chưa hoàn thành tiêu chí điểm liệt')
+        : draft.adjustment_reason;
+
+    if (itemType !== 'disqualifying' && revVal !== null && selfVal !== null && revVal !== selfVal && !effectiveReason.trim()) {
       setError('Bắt buộc nhập lý do điều chỉnh điểm khi điểm Đoàn xã chấm khác điểm tự chấm.');
       setExpandedIds((prev) => new Set(prev).add(criterionId));
       return;
@@ -342,14 +350,14 @@ export const ScoringPage: React.FC<ScoringPageProps> = ({
         body: JSON.stringify({
           criterion_id: criterionId,
           review_score: revVal,
-          adjustment_reason: draft.adjustment_reason,
+          adjustment_reason: effectiveReason,
           reviewer_comment: draft.reviewer_comment,
           needs_evidence: draft.needs_evidence,
         }),
       });
       await loadDetail(ev.id);
       onDataChanged();
-      showToastMsg('Đã lưu điểm Đoàn xã chấm và ghi nhận lịch sử.');
+      showToastMsg('Đã lưu kết quả đánh giá và ghi nhận lịch sử.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể lưu điểm Đoàn xã chấm.');
     } finally {
@@ -818,6 +826,27 @@ export const ScoringPage: React.FC<ScoringPageProps> = ({
                               >
                                 {item.title}
                               </button>
+                              {/đoàn phí/i.test(item.title) && (
+                                <div className="mt-1.5">
+                                  {detail.feeLinkStatus?.hasPeriods ? (
+                                    detail.feeLinkStatus.isPaid ? (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 text-[11px] font-semibold">
+                                        <CheckCircle2 className="w-3 h-3" />
+                                        Tự động liên kết Đoàn phí: Đã hoàn thành ({detail.feeLinkStatus.totalRemittedConfirmed.toLocaleString('vi-VN')} đ)
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300 text-[11px] font-semibold">
+                                        <AlertTriangle className="w-3 h-3" />
+                                        Tự động liên kết Đoàn phí: Chưa hoàn thành (Còn phải nộp {detail.feeLinkStatus.remainingRemit.toLocaleString('vi-VN')} đ)
+                                      </span>
+                                    )
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 text-[11px] font-semibold">
+                                      Liên kết tự động Quản lý Đoàn phí (Chưa có kỳ thu kích hoạt)
+                                    </span>
+                                  )}
+                                </div>
+                              )}
                               {needsEv && (
                                 <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 text-[11px] font-semibold">
                                   <AlertTriangle className="w-3 h-3" /> Cần bổ sung minh chứng
@@ -840,25 +869,32 @@ export const ScoringPage: React.FC<ScoringPageProps> = ({
 
                             {/* Điểm tự chấm (Blue) */}
                             <td className="py-3 px-2.5 text-center">
-                              {item.item_type === 'disqualifying' ? (
-                                canSelfEdit ? (
-                                  <select
-                                    aria-label={`Tự đánh giá điểm liệt ${item.code}`}
-                                    value={sDraft.self_score || '0'}
-                                    onChange={(e) =>
-                                      handleSelfChange(item.id, { self_score: e.target.value }, 0, 'disqualifying')
-                                    }
-                                    className="px-2 py-1 rounded-lg border border-red-300 dark:border-red-700 bg-[var(--bg-surface)] text-xs font-semibold"
+                              {item.item_type === 'disqualifying' ? (() => {
+                                const isFeeAutoLinked = /đoàn phí/i.test(item.title) && Boolean(detail.feeLinkStatus?.hasPeriods);
+                                const isDone = sDraft.self_score !== '1';
+                                return (
+                                  <label
+                                    title={isFeeAutoLinked ? 'Tự động đồng bộ từ phân hệ Quản lý Thu, Nộp Đoàn phí' : 'Tick nếu đã hoàn thành (không vi phạm điểm liệt)'}
+                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold ${
+                                      isDone
+                                        ? 'bg-emerald-50 border-emerald-300 text-emerald-800 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300'
+                                        : 'bg-red-50 border-red-300 text-red-700 dark:bg-red-950/40 dark:border-red-800 dark:text-red-300'
+                                    } ${canSelfEdit && !isFeeAutoLinked ? 'cursor-pointer' : 'opacity-85'}`}
                                   >
-                                    <option value="0">Không vi phạm</option>
-                                    <option value="1">Vi phạm</option>
-                                  </select>
-                                ) : (
-                                  <span className={`text-xs font-bold ${sDraft.self_score === '1' ? 'text-red-600' : 'text-emerald-600'}`}>
-                                    {sDraft.self_score === '1' ? 'Vi phạm' : 'Không'}
-                                  </span>
-                                )
-                              ) : canSelfEdit ? (
+                                    <input
+                                      type="checkbox"
+                                      aria-label={`Tự đánh giá điểm liệt ${item.code}`}
+                                      checked={isDone}
+                                      disabled={!canSelfEdit || isFeeAutoLinked}
+                                      onChange={(e) =>
+                                        handleSelfChange(item.id, { self_score: e.target.checked ? '0' : '1' }, 0, 'disqualifying')
+                                      }
+                                      className="w-4 h-4 accent-emerald-600"
+                                    />
+                                    <span>{isDone ? 'Đã hoàn thành' : 'Chưa hoàn thành'}</span>
+                                  </label>
+                                );
+                              })() : canSelfEdit ? (
                                 <input
                                   type="number"
                                   min={item.item_type === 'deduction' ? -30 : 0}
@@ -887,38 +923,44 @@ export const ScoringPage: React.FC<ScoringPageProps> = ({
 
                             {/* Điểm Đoàn xã chấm (Orange / Green when confirmed) */}
                             <td className="py-3 px-2.5 text-center">
-                              {item.item_type === 'disqualifying' ? (
-                                canReviewEdit ? (
-                                  <div className="flex flex-col items-center gap-1">
-                                    <select
+                              {item.item_type === 'disqualifying' ? (() => {
+                                const isFeeAutoLinked = /đoàn phí/i.test(item.title) && Boolean(detail.feeLinkStatus?.hasPeriods);
+                                const hasReview = rDraft.review_score !== '';
+                                const isDone = hasReview ? rDraft.review_score !== '1' : sDraft.self_score !== '1';
+                                return (
+                                  <label
+                                    title={isFeeAutoLinked ? 'Tự động đồng bộ từ phân hệ Quản lý Thu, Nộp Đoàn phí' : 'Tick nếu đã hoàn thành (bỏ tick = chưa hoàn thành, hạ bậc thi đua)'}
+                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold ${
+                                      isDone
+                                        ? 'bg-emerald-50 border-emerald-300 text-emerald-800 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300'
+                                        : 'bg-red-50 border-red-300 text-red-700 dark:bg-red-950/40 dark:border-red-800 dark:text-red-300'
+                                    } ${canReviewEdit && !isFeeAutoLinked ? 'cursor-pointer' : 'opacity-85'}`}
+                                  >
+                                    <input
+                                      type="checkbox"
                                       aria-label={`Đoàn xã đánh giá điểm liệt ${item.code}`}
-                                      value={rDraft.review_score || '0'}
-                                      onChange={(e) =>
+                                      checked={isDone}
+                                      disabled={!canReviewEdit || isFeeAutoLinked || savingReviewId === item.id}
+                                      onChange={(e) => {
+                                        const nextVal = e.target.checked ? '0' : '1';
                                         setReviewDrafts((prev) => ({
                                           ...prev,
-                                          [item.id]: { ...rDraft, review_score: e.target.value },
-                                        }))
-                                      }
-                                      className="px-2 py-1 rounded-lg border border-orange-300 dark:border-orange-700 bg-[var(--bg-surface)] text-xs font-semibold"
-                                    >
-                                      <option value="0">Không vi phạm</option>
-                                      <option value="1">Vi phạm (Hạ bậc)</option>
-                                    </select>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleSaveReview(item.id, 0, 'disqualifying')}
-                                      disabled={savingReviewId === item.id}
-                                      className="text-[11px] font-semibold text-orange-700 dark:text-orange-300 hover:underline cursor-pointer"
-                                    >
-                                      {savingReviewId === item.id ? 'Đang lưu...' : 'Lưu'}
-                                    </button>
-                                  </div>
-                                ) : (
-                                  <span className={`text-xs font-bold ${rDraft.review_score === '1' ? 'text-red-600' : 'text-slate-500'}`}>
-                                    {rDraft.review_score === '1' ? 'Vi phạm (Hạ bậc)' : rDraft.review_score === '0' ? 'Không' : '—'}
-                                  </span>
-                                )
-                              ) : canReviewEdit ? (
+                                          [item.id]: { ...rDraft, review_score: nextVal },
+                                        }));
+                                        handleSaveReview(item.id, 0, 'disqualifying', nextVal);
+                                      }}
+                                      className="w-4 h-4 accent-emerald-600"
+                                    />
+                                    <span>
+                                      {savingReviewId === item.id
+                                        ? 'Đang lưu...'
+                                        : isDone
+                                          ? 'Đã hoàn thành'
+                                          : 'Chưa hoàn thành'}
+                                    </span>
+                                  </label>
+                                );
+                              })() : canReviewEdit ? (
                                 <div className="flex flex-col items-center gap-1">
                                   <input
                                     type="number"

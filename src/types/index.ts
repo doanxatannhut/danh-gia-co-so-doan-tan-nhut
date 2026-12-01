@@ -168,6 +168,16 @@ export interface ScoreHistoryItem {
   created_at: string;
 }
 
+export interface FeeLinkStatus {
+  hasPeriods: boolean;
+  periodNames: string[];
+  liableMembers: number;
+  totalRemittanceDue: number;
+  totalRemittedConfirmed: number;
+  remainingRemit: number;
+  isPaid: boolean;
+}
+
 export interface EvaluationDetail {
   evaluation: {
     id: number;
@@ -196,6 +206,7 @@ export interface EvaluationDetail {
     supplementary_published: boolean;
   };
   points: PointSummary;
+  feeLinkStatus?: FeeLinkStatus;
   groups: CriteriaGroup[];
   items: CriteriaItem[];
   scores: EvaluationScore[];

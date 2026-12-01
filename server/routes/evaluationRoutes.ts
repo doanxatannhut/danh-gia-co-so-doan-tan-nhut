@@ -183,6 +183,74 @@ evaluationRouter.get('/dashboard', requireAuth, async (req, res) => {
   }
 });
 
+async function computeUnitFeeLinkStatus(db: Awaited<ReturnType<typeof getDb>>, unitId: number) {
+  const periodsRes = await db.query<{
+    id: number;
+    name: string;
+    months_count: number;
+    monthly_fee_amount: string;
+    remittance_rate: string;
+    apply_unit_ids: number[];
+  }>(
+    `SELECT id, name, months_count, monthly_fee_amount::text, remittance_rate::text, apply_unit_ids
+     FROM fee_periods
+     WHERE status IN ('active', 'closed')
+     ORDER BY start_date DESC, id DESC`,
+  );
+
+  const applicable = periodsRes.rows.filter((p) => {
+    const ids = Array.isArray(p.apply_unit_ids) ? p.apply_unit_ids : [];
+    return ids.length === 0 || ids.includes(unitId);
+  });
+
+  if (applicable.length === 0) {
+    return {
+      hasPeriods: false,
+      periodNames: [] as string[],
+      liableMembers: 0,
+      totalRemittanceDue: 0,
+      totalRemittedConfirmed: 0,
+      remainingRemit: 0,
+      isPaid: false,
+    };
+  }
+
+  const memRes = await db.query<{ cnt: string }>(
+    `SELECT COUNT(*)::text AS cnt FROM youth_members WHERE unit_id = $1 AND active = TRUE AND fee_exempt = FALSE`,
+    [unitId],
+  );
+  const liableMembers = Number(memRes.rows[0]?.cnt ?? 0);
+
+  let totalRemittanceDue = 0;
+  let totalRemittedConfirmed = 0;
+  for (const p of applicable) {
+    const totalDue = liableMembers * Number(p.monthly_fee_amount) * Number(p.months_count);
+    const remDue = Math.round((totalDue * Number(p.remittance_rate)) / 100);
+    totalRemittanceDue += remDue;
+
+    const remRes = await db.query<{ total: string }>(
+      `SELECT COALESCE(SUM(amount), 0)::text AS total
+       FROM fee_remittances
+       WHERE period_id = $1 AND unit_id = $2 AND status = 'confirmed'`,
+      [p.id, unitId],
+    );
+    totalRemittedConfirmed += Number(remRes.rows[0]?.total ?? 0);
+  }
+
+  const remainingRemit = Math.max(0, totalRemittanceDue - totalRemittedConfirmed);
+  const isPaid = totalRemittanceDue > 0 && remainingRemit === 0;
+
+  return {
+    hasPeriods: true,
+    periodNames: applicable.map((p) => p.name),
+    liableMembers,
+    totalRemittanceDue,
+    totalRemittedConfirmed,
+    remainingRemit,
+    isPaid,
+  };
+}
+
 // Get full evaluation dossier
 evaluationRouter.get('/evaluations/:id', requireAuth, async (req, res) => {
   try {
@@ -247,12 +315,54 @@ evaluationRouter.get('/evaluations/:id', requireAuth, async (req, res) => {
       [evaluation.version_id, points.supplementaryPublished],
     );
 
-    const itemsRes = await db.query(
+    const itemsRes = await db.query<{
+      id: number;
+      title: string;
+      item_type: string;
+      max_score: string;
+      [k: string]: unknown;
+    }>(
       `SELECT * FROM criteria_items
        WHERE version_id = $1 AND (section_type = 'fixed' OR $2 = TRUE)
        ORDER BY sort_order ASC, id ASC`,
       [evaluation.version_id, points.supplementaryPublished],
     );
+
+    // Auto-link any Đoàn phí criterion with live Quản lý Thu, Nộp Đoàn phí status
+    const feeLinkStatus = await computeUnitFeeLinkStatus(db, evaluation.unit_id);
+    let syncedFeeCriterion = false;
+    if (feeLinkStatus.hasPeriods && evaluation.status !== 'completed') {
+      for (const it of itemsRes.rows) {
+        if (!/đoàn phí/i.test(String(it.title ?? ''))) continue;
+        const autoScore =
+          it.item_type === 'disqualifying'
+            ? feeLinkStatus.isPaid
+              ? 0
+              : 1
+            : feeLinkStatus.isPaid
+              ? Number(it.max_score)
+              : 0;
+        const autoNote = feeLinkStatus.isPaid
+          ? `Tự động đồng bộ từ Quản lý Đoàn phí: Đã hoàn thành nộp đủ (${feeLinkStatus.totalRemittedConfirmed.toLocaleString('vi-VN')} đ).`
+          : `Tự động đồng bộ từ Quản lý Đoàn phí: Chưa hoàn thành (Còn phải nộp ${feeLinkStatus.remainingRemit.toLocaleString('vi-VN')} đ).`;
+
+        await db.query(
+          `INSERT INTO evaluation_scores (evaluation_id, criterion_id, self_score, explanation, review_score, reviewer_comment, updated_at)
+           VALUES ($1, $2, $3, $4, $3, $4, NOW())
+           ON CONFLICT (evaluation_id, criterion_id)
+           DO UPDATE SET self_score = EXCLUDED.self_score,
+                         explanation = EXCLUDED.explanation,
+                         review_score = EXCLUDED.review_score,
+                         reviewer_comment = EXCLUDED.reviewer_comment,
+                         updated_at = NOW()`,
+          [evalId, it.id, autoScore, autoNote],
+        );
+        syncedFeeCriterion = true;
+      }
+      if (syncedFeeCriterion) {
+        await recalculateEvaluationTotals(db, evalId);
+      }
+    }
 
     const scoresRes = await db.query(
       `SELECT es.*, u.full_name AS reviewer_name
@@ -287,6 +397,7 @@ evaluationRouter.get('/evaluations/:id', requireAuth, async (req, res) => {
         active_max_score: Number(evaluation.active_max_score ?? points.activeMaxScore),
       },
       points,
+      feeLinkStatus,
       groups: groupsRes.rows.map((g) => ({ ...g, max_score: Number(g.max_score) })),
       items: itemsRes.rows.map((i) => ({ ...i, max_score: Number(i.max_score) })),
       scores: scoresRes.rows.map((s) => ({
