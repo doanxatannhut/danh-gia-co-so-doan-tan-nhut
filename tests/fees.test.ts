@@ -234,8 +234,18 @@ test('Fee Management: Full operational lifecycle + strict 3-role RBAC (Admin, C�
   const unitOvBody = unitOverview.json();
   assert.equal(unitOvBody.scope, 'unit');
   assert.equal(unitOvBody.ownUnit.unit_id, ap01.id);
+  assert.ok(Array.isArray(unitOvBody.receipts) && unitOvBody.receipts.length >= 1);
   assert.equal(unitOvBody.kpis, undefined); // ZERO commune-wide totals leaked!
   assert.equal(unitOvBody.units, undefined); // ZERO other units leaked!
+
+  // Chi đoàn CAN download its own receipt PDF, but another Chi đoàn gets 403
+  const ownRcPdf = await request('GET', `/api/fees/receipts/pdf?ids=${receipt.id}`, { cookie: unit1Cookie });
+  assert.equal(ownRcPdf.status, 200);
+  assert.ok(String(ownRcPdf.headers['content-type']).includes('application/pdf'));
+
+  const unit2Cookie = await loginAs('CD-AP02', 'Bcda@1234');
+  const otherRcPdf = await request('GET', `/api/fees/receipts/pdf?ids=${receipt.id}`, { cookie: unit2Cookie });
+  assert.equal(otherRcPdf.status, 403);
 
   // Cross-unit parameter tampering MUST return 403
   assert.equal((await request('GET', `/api/fees/members?unitId=${ap02.id}`, { cookie: unit1Cookie })).status, 403);

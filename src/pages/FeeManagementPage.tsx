@@ -119,6 +119,7 @@ interface OverviewResponse {
   scope: 'unit' | 'commune';
   period: FeePeriod | null;
   ownUnit?: UnitFeeSummary | null;
+  receipts?: FeeReceiptItem[];
   history?: CollectionTx[];
   kpis?: {
     totalLiableMembers: number;
@@ -402,14 +403,12 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
       const uParam = isStaff && selectedUnitFilter ? `&unitId=${selectedUnitFilter}` : '';
 
       if (!isStaff) {
-        const [ov, col, docs] = await Promise.all([
+        const [ov, docs] = await Promise.all([
           apiFetch<OverviewResponse>(`/api/fees/overview?${pParam}`),
-          apiFetch<{ ledger: LedgerMember[]; transactions: CollectionTx[] }>(`/api/fees/collections?${pParam}`),
           apiFetch<{ documents: FeeDocumentItem[] }>(`/api/fees/documents?${pParam}`),
         ]);
         setOverview(ov);
-        setLedger(col.ledger);
-        setCollections(col.transactions);
+        setReceipts(ov.receipts ?? []);
         setDocuments(docs.documents);
         return;
       }
@@ -841,173 +840,179 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
   ];
 
   // ============================================================================
-  // RENDER: CHI ĐOÀN (UNIT ROLE — STRICT OWN-UNIT MINIMAL VIEW)
+  // RENDER: CHI ĐOÀN (UNIT ROLE — XEM SỐ TIỀN CẦN NỘP, TRẠNG THÁI ĐÃ NỘP / CHƯA NỘP & XEM BIÊN NHẬN)
   // ============================================================================
   if (!isStaff) {
     const own = overview?.ownUnit ?? null;
+    const isPaidUnit = Boolean(
+      own &&
+        ((own.remittance_due > 0 && own.remaining_remit === 0) ||
+          (own.total_due > 0 && own.total_remaining_collect === 0 && own.remitted_confirmed >= own.remittance_due)),
+    );
     return (
       <div className="space-y-6">
-        {toast && (
-          <div
-            className={`px-4 py-3 rounded-xl text-sm font-medium flex items-center justify-between ${
-              toast.type === 'ok'
-                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-200'
-                : 'bg-red-50 text-red-800 border border-red-200 dark:bg-red-950/50 dark:text-red-200'
-            }`}
-          >
-            <span>{toast.text}</span>
-            <button type="button" onClick={() => setToast(null)} className="cursor-pointer">
-              <X className="w-4 h-4" />
-            </button>
+        {/* Print-only view for Chi đoàn viewing their own receipt */}
+        {printBatchReceipts.length > 0 && (
+          <div className="hidden print:block space-y-8">
+            {printBatchReceipts.map((rc) => (
+              <div key={rc.id} className="break-after-page p-6 border border-slate-400 rounded-lg bg-white text-slate-900">
+                <PrintableReceiptContent receipt={rc} />
+              </div>
+            ))}
           </div>
         )}
 
-        <div className="card-surface p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-xl bg-[#005baa]/10 text-[#005baa] dark:text-sky-400 flex items-center justify-center">
-              <Wallet className="w-6 h-6" />
-            </div>
-            <div>
-              <h1 className="text-lg font-bold">Đoàn phí đơn vị: {user.unit_name || 'Chi đoàn'}</h1>
-              <p className="text-xs text-[var(--text-secondary)]">
-                Theo dõi tình hình đóng Đoàn phí của đoàn viên thuộc đơn vị (Chế độ chỉ xem theo phân quyền Chi đoàn)
-              </p>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={selectedPeriodId ?? ''}
-              onChange={(e) => setSelectedPeriodId(Number(e.target.value))}
-              className="px-3 py-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] text-sm font-medium"
+        <div className="no-print space-y-6">
+          {toast && (
+            <div
+              className={`px-4 py-3 rounded-xl text-sm font-medium flex items-center justify-between ${
+                toast.type === 'ok'
+                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-200'
+                  : 'bg-red-50 text-red-800 border border-red-200 dark:bg-red-950/50 dark:text-red-200'
+              }`}
             >
-              {periods.length === 0 && <option value="">Chưa có kỳ thu</option>}
-              {periods.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} ({formatDateVi(p.start_date)} – {formatDateVi(p.end_date)})
-                </option>
-              ))}
-            </select>
-            {selectedPeriodId && (
-              <>
-                <a
-                  href={`/api/fees/export/excel?periodId=${selectedPeriodId}`}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--border-color)] text-xs font-semibold hover:bg-[var(--bg-subtle)]"
-                >
-                  <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
-                  Excel
-                </a>
-                <a
-                  href={`/api/fees/export/pdf?periodId=${selectedPeriodId}`}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--border-color)] text-xs font-semibold hover:bg-[var(--bg-subtle)]"
-                >
-                  <FileText className="w-4 h-4 text-red-600" />
-                  PDF
-                </a>
-              </>
-            )}
-          </div>
-        </div>
-
-        {!currentPeriod ? (
-          <div className="card-surface p-10 text-center text-sm text-[var(--text-secondary)]">
-            Hiện chưa có kỳ thu Đoàn phí nào đang được Đoàn xã kích hoạt cho đơn vị của bạn.
-          </div>
-        ) : (
-          <>
-            <div className="rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 px-4 py-3 text-xs text-sky-900 dark:text-sky-200 flex flex-wrap items-center justify-between gap-2">
-              <span>
-                <strong>Thông báo kỳ thu:</strong> {currentPeriod.name} • Mức thu:{' '}
-                <strong>{formatVnd(currentPeriod.monthly_fee_amount)}/tháng × {currentPeriod.months_count} tháng = {formatVnd(currentPeriod.member_period_fee)}/đoàn viên</strong>
-              </span>
-              <span>
-                Thời hạn hoàn thành: <strong>{formatDateVi(currentPeriod.end_date)}</strong>
-              </span>
+              <span>{toast.text}</span>
+              <button type="button" onClick={() => setToast(null)} className="cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
             </div>
+          )}
 
-            {own && (
-              <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
-                <KpiCard label="Đoàn viên thuộc diện đóng" value={String(own.liable_members)} sub={`Tổng ${own.total_members} ĐV`} />
-                <KpiCard label="Tổng phải đóng" value={formatVnd(own.total_due)} />
-                <KpiCard label="Đã ghi nhận đóng" value={formatVnd(own.total_collected)} accent="emerald" />
-                <KpiCard label="Còn thiếu" value={formatVnd(own.total_remaining_collect)} accent="amber" />
-                <KpiCard label="Tỷ lệ hoàn thành" value={`${own.completion_pct}%`} accent="blue" sub={`${own.unpaid_count} ĐV chưa hoàn thành`} />
+          <div className="card-surface p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-xl bg-[#005baa]/10 text-[#005baa] dark:text-sky-400 flex items-center justify-center">
+                <Wallet className="w-6 h-6" />
               </div>
-            )}
+              <div>
+                <h1 className="text-lg font-bold">Đoàn phí đơn vị: {user.unit_name || 'Chi đoàn'}</h1>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Tra cứu số tiền Đoàn phí cần nộp về Đoàn xã, trạng thái nộp và xem Giấy biên nhận (Biểu mẫu số 08)
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={selectedPeriodId ?? ''}
+                onChange={(e) => setSelectedPeriodId(Number(e.target.value))}
+                className="px-3 py-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] text-sm font-medium"
+              >
+                {periods.length === 0 && <option value="">Chưa có kỳ thu</option>}
+                {periods.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({formatDateVi(p.start_date)} – {formatDateVi(p.end_date)})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
 
-            {/* Danh sách đoàn viên đơn vị */}
-            <div className="card-surface p-5 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <h2 className="font-bold text-base">Danh sách đóng Đoàn phí của Chi đoàn</h2>
-                <div className="relative">
-                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-secondary)]" />
-                  <input
-                    type="text"
-                    value={searchText}
-                    onChange={(e) => setSearchText(e.target.value)}
-                    placeholder="Tìm họ tên đoàn viên..."
-                    className="pl-9 pr-3 py-1.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] text-sm w-full sm:w-64"
-                  />
+          {!currentPeriod || !own ? (
+            <div className="card-surface p-10 text-center text-sm text-[var(--text-secondary)]">
+              Hiện chưa có kỳ thu Đoàn phí nào đang được Đoàn xã kích hoạt cho đơn vị của bạn.
+            </div>
+          ) : (
+            <>
+              {/* Trạng thái nộp Đoàn phí nổi bật */}
+              <div
+                className={`rounded-2xl p-5 border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                  isPaidUnit
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900 dark:bg-emerald-950/30 dark:border-emerald-800 dark:text-emerald-200'
+                    : 'bg-amber-50 border-amber-200 text-amber-900 dark:bg-amber-950/30 dark:border-amber-800 dark:text-amber-200'
+                }`}
+              >
+                <div className="flex items-center gap-3.5">
+                  {isPaidUnit ? (
+                    <CheckCircle2 className="w-9 h-9 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-9 h-9 text-amber-600 dark:text-amber-400 shrink-0" />
+                  )}
+                  <div>
+                    <div className="text-xs font-semibold uppercase tracking-wider opacity-80">
+                      Trạng thái nộp Đoàn phí – {currentPeriod.name}
+                    </div>
+                    <div className="text-xl font-extrabold mt-0.5">
+                      {isPaidUnit ? 'ĐÃ NỘP ĐỦ ĐOÀN PHÍ' : 'CHƯA NỘP ĐỦ ĐOÀN PHÍ'}
+                    </div>
+                    <div className="text-xs mt-1 opacity-90">
+                      Thời hạn hoàn thành: <strong>{formatDateVi(currentPeriod.end_date)}</strong> • Mức thu:{' '}
+                      <strong>{formatVnd(currentPeriod.member_period_fee)}/ĐV</strong> (Trích nộp Đoàn xã {currentPeriod.remittance_rate}%)
+                    </div>
+                  </div>
+                </div>
+                <div className="text-left sm:text-right">
+                  <div className="text-xs opacity-80">Số tiền cần nộp về Đoàn xã</div>
+                  <div className="text-2xl font-extrabold text-[#005baa] dark:text-sky-400">
+                    {formatVnd(own.remittance_due)}
+                  </div>
+                  {!isPaidUnit && (
+                    <div className="text-xs font-semibold text-red-600 dark:text-red-400">
+                      Còn phải nộp: {formatVnd(own.remaining_remit)}
+                    </div>
+                  )}
                 </div>
               </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-[var(--border-subtle)] text-left text-xs uppercase text-[var(--text-secondary)]">
-                      <th className="py-2.5 px-3">Họ tên đoàn viên</th>
-                      <th className="py-2.5 px-3">Chức vụ</th>
-                      <th className="py-2.5 px-3 text-right">Phải đóng</th>
-                      <th className="py-2.5 px-3 text-right">Đã đóng</th>
-                      <th className="py-2.5 px-3 text-right">Còn thiếu</th>
-                      <th className="py-2.5 px-3">Trạng thái</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border-subtle)]">
-                    {filteredLedger.length === 0 ? (
-                      <tr>
-                        <td colSpan={6} className="py-8 text-center text-[var(--text-secondary)]">
-                          Chưa có danh sách đoàn viên thuộc đơn vị trong kỳ này.
-                        </td>
-                      </tr>
-                    ) : (
-                      filteredLedger.map((m) => (
-                        <tr key={m.member_id} className="hover:bg-[var(--bg-subtle)]/50">
-                          <td className="py-2.5 px-3 font-medium">{m.full_name}</td>
-                          <td className="py-2.5 px-3 text-[var(--text-secondary)]">{m.position}</td>
-                          <td className="py-2.5 px-3 text-right">{formatVnd(m.due_amount)}</td>
-                          <td className="py-2.5 px-3 text-right text-emerald-700 dark:text-emerald-400 font-medium">{formatVnd(m.paid_amount)}</td>
-                          <td className="py-2.5 px-3 text-right text-amber-700 dark:text-amber-400 font-medium">{formatVnd(m.remaining_amount)}</td>
-                          <td className="py-2.5 px-3">
-                            <MemberStatusBadge status={m.status} />
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
 
-            {/* Lịch sử đóng & Chứng từ đơn vị */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div className="card-surface p-5 space-y-3">
-                <h2 className="font-bold text-base">Lịch sử ghi nhận đóng Đoàn phí</h2>
-                {collections.length === 0 ? (
-                  <p className="text-sm text-[var(--text-secondary)]">Chưa có giao dịch đóng Đoàn phí trong kỳ này.</p>
+              {/* 4 chỉ số gọn nhẹ của Chi đoàn */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <KpiCard label="Số lượng đoàn viên" value={`${own.liable_members} ĐV`} />
+                <KpiCard label="Số tiền cần nộp Đoàn xã" value={formatVnd(own.remittance_due)} accent="blue" />
+                <KpiCard label="Đã nộp (Đoàn xã xác nhận)" value={formatVnd(own.remitted_confirmed)} accent="emerald" />
+                <KpiCard label="Còn phải nộp" value={formatVnd(own.remaining_remit)} accent={own.remaining_remit > 0 ? 'red' : 'emerald'} />
+              </div>
+
+              {/* Giấy biên nhận (Biểu mẫu số 08) của Chi đoàn */}
+              <div className="card-surface p-5 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-bold text-base flex items-center gap-2">
+                      <Receipt className="w-5 h-5 text-[#005baa]" />
+                      Giấy biên nhận Đoàn phí (Biểu mẫu số 08)
+                    </h2>
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      Sau khi Đoàn xã xác nhận tiếp nhận tiền nộp và phát hành biên nhận, Chi đoàn có thể xem trực tiếp hoặc tải PDF tại đây.
+                    </p>
+                  </div>
+                </div>
+
+                {receipts.length === 0 ? (
+                  <div className="p-6 rounded-xl bg-[var(--bg-subtle)] text-center text-sm text-[var(--text-secondary)]">
+                    Chưa có Giấy biên nhận nào cho kỳ này.
+                  </div>
                 ) : (
-                  <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                    {collections.map((c) => (
-                      <div key={c.id} className="p-3 rounded-xl bg-[var(--bg-subtle)] flex items-center justify-between gap-2 text-xs">
-                        <div>
-                          <div className="font-semibold text-sm">{c.member_name}</div>
+                  <div className="space-y-3">
+                    {receipts.map((rc) => (
+                      <div
+                        key={rc.id}
+                        className="p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="space-y-0.5 text-xs">
+                          <div className="font-mono font-bold text-sm text-[#005baa] dark:text-sky-400">
+                            Số biên nhận: {rc.receipt_no}
+                          </div>
+                          <div className="font-medium">
+                            {rc.reason} • Ngày {formatDateVi(rc.receipt_date)}
+                          </div>
                           <div className="text-[var(--text-secondary)]">
-                            {c.tx_code} • {formatDateVi(c.collected_date)} • Người thu: {c.collector_name}
+                            Người nộp: <strong>{rc.payer_name}</strong> • Số tiền:{' '}
+                            <strong className="text-emerald-700 dark:text-emerald-400">{formatVnd(rc.amount)}</strong>
                           </div>
                         </div>
-                        <div className="text-right">
-                          <div className="font-bold text-emerald-700 dark:text-emerald-400">{formatVnd(c.amount)}</div>
-                          <div className="text-[11px] text-[var(--text-secondary)]">
-                            {c.status === 'confirmed' ? 'Đã xác nhận' : 'Chờ xác nhận'}
-                          </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewReceipt(rc)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#005baa] text-white text-xs font-semibold hover:bg-[#004a8c] cursor-pointer"
+                          >
+                            <Eye className="w-4 h-4" />
+                            Xem biên nhận
+                          </button>
+                          <a
+                            href={`/api/fees/receipts/pdf?ids=${rc.id}`}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[var(--border-color)] text-xs font-semibold hover:bg-[var(--bg-subtle)]"
+                          >
+                            <Download className="w-4 h-4 text-red-600" />
+                            Tải PDF
+                          </a>
                         </div>
                       </div>
                     ))}
@@ -1015,61 +1020,70 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                 )}
               </div>
 
-              <div className="card-surface p-5 space-y-4">
-                <h2 className="font-bold text-base">Gửi đề nghị điều chỉnh / giải trình đến Đoàn xã</h2>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  Chi đoàn không tự chỉnh sửa số liệu chính thức. Nếu phát hiện sai sót về danh sách đoàn viên hoặc số tiền đã đóng, hãy gửi đề nghị để Cán bộ Đoàn xã kiểm tra và cập nhật.
-                </p>
-                {own?.reviewer_note && (
+              {/* Đề nghị điều chỉnh / giải trình đến Đoàn xã */}
+              <div className="card-surface p-5 space-y-3">
+                <h2 className="font-bold text-sm">Gửi phản hồi / đề nghị điều chỉnh số liệu đến Đoàn xã</h2>
+                {own.reviewer_note && (
                   <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs">
                     <strong>Phản hồi từ Cán bộ Đoàn xã:</strong> {own.reviewer_note}
                   </div>
                 )}
-                {own?.unit_request_note && (
+                {own.unit_request_note && (
                   <div className="p-3 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-xs">
                     <strong>Đề nghị gần nhất của Chi đoàn:</strong> {own.unit_request_note}
                   </div>
                 )}
-                <form onSubmit={handleUnitRequest} className="space-y-3">
-                  <textarea
-                    rows={3}
+                <form onSubmit={handleUnitRequest} className="flex flex-col sm:flex-row gap-2">
+                  <input
                     value={unitRequestNote}
                     onChange={(e) => setUnitRequestNote(e.target.value)}
-                    placeholder="Nhập nội dung đề nghị điều chỉnh số liệu, bổ sung đoàn viên hoặc giải trình..."
-                    className="w-full px-3 py-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] text-sm"
+                    placeholder="Nhập đề nghị điều chỉnh số lượng đoàn viên hoặc phản hồi..."
+                    className="flex-1 px-3 py-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] text-xs"
                     required
                   />
                   <button
                     type="submit"
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#005baa] text-white text-sm font-semibold hover:bg-[#004a8c] cursor-pointer"
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#005baa] text-white text-xs font-semibold hover:bg-[#004a8c] cursor-pointer shrink-0"
                   >
                     <MessageSquarePlus className="w-4 h-4" />
-                    Gửi đề nghị đến Đoàn xã
+                    Gửi Đoàn xã
                   </button>
                 </form>
-
-                {documents.length > 0 && (
-                  <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2">
-                    <div className="text-xs font-bold uppercase text-[var(--text-secondary)]">Chứng từ của đơn vị</div>
-                    {documents.map((d) => (
-                      <div key={d.id} className="flex items-center justify-between gap-2 text-xs p-2 rounded-lg bg-[var(--bg-subtle)]">
-                        <span className="truncate font-medium">{d.title}</span>
-                        <a
-                          href={`/api/fees/documents/${d.id}/download`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-[#005baa] dark:text-sky-400 font-semibold shrink-0 hover:underline"
-                        >
-                          Xem / Tải
-                        </a>
-                      </div>
-                    ))}
-                  </div>
-                )}
               </div>
-            </div>
-          </>
-        )}
+            </>
+          )}
+
+          {/* Modal xem biên nhận (chỉ xem & in / tải PDF cho Chi đoàn) */}
+          {previewReceipt && (
+            <Modal title={`Giấy biên nhận (Biểu mẫu số 08) – ${previewReceipt.receipt_no}`} onClose={() => setPreviewReceipt(null)} wide>
+              <div className="space-y-4">
+                <div className="p-6 rounded-xl border border-slate-300 bg-white text-slate-900">
+                  <PrintableReceiptContent receipt={previewReceipt} />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <a
+                    href={`/api/fees/receipts/pdf?ids=${previewReceipt.id}`}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[var(--border-color)] text-xs font-semibold"
+                  >
+                    <Download className="w-4 h-4 text-red-600" />
+                    Tải PDF (2 liên A4)
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPrintBatchReceipts([previewReceipt]);
+                      window.setTimeout(() => window.print(), 150);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#005baa] text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4" />
+                    In biên nhận
+                  </button>
+                </div>
+              </div>
+            </Modal>
+          )}
+        </div>
       </div>
     );
   }

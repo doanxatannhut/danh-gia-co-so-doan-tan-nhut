@@ -672,17 +672,16 @@ feeRouter.get('/overview', requireAuth, async (req, res) => {
     const isUnit = req.user!.role === 'unit';
     const unitRows = await computeUnitFeeSummary(period, isUnit ? req.user!.unit_id : null);
 
-    // Strictly return ONLY own-unit figures for Chi đoàn role (ZERO commune-wide data!)
+    // Strictly return ONLY own-unit figures & own-unit receipts for Chi đoàn role (ZERO commune-wide data!)
     if (isUnit) {
       const own = unitRows[0] ?? null;
-      const historyRes = await db.query(
-        `SELECT c.id, c.tx_code, c.amount, c.collected_date, c.collector_name, c.payment_method, c.status, c.note,
-                m.full_name AS member_name, m.member_code
-         FROM fee_collections c
-         JOIN youth_members m ON m.id = c.member_id
-         WHERE c.period_id = $1 AND c.unit_id = $2 AND c.status <> 'cancelled'
-         ORDER BY c.collected_date DESC, c.id DESC
-         LIMIT 50`,
+      const ownReceiptsRes = await db.query(
+        `SELECT fr.*, u.code AS unit_code, u.name AS unit_name, p.name AS period_name
+         FROM fee_receipts fr
+         JOIN units u ON u.id = fr.unit_id
+         JOIN fee_periods p ON p.id = fr.period_id
+         WHERE fr.period_id = $1 AND fr.unit_id = $2
+         ORDER BY fr.created_at DESC, fr.id DESC`,
         [period.id, req.user!.unit_id],
       );
       res.json({
@@ -694,7 +693,7 @@ feeRouter.get('/overview', requireAuth, async (req, res) => {
           member_period_fee: Number(period.monthly_fee_amount) * Number(period.months_count),
         },
         ownUnit: own,
-        history: historyRes.rows.map((r) => ({ ...r, amount: Number(r.amount) })),
+        receipts: ownReceiptsRes.rows.map((r) => ({ ...r, amount: Number(r.amount) })),
       });
       return;
     }
@@ -1698,21 +1697,22 @@ feeRouter.post('/receipts/:id/print', requireAuth, requireRoles('admin', 'review
   }
 });
 
-// Export single or batch Phiếu thu PDF
-feeRouter.get('/receipts/pdf', requireAuth, requireRoles('admin', 'reviewer'), async (req, res) => {
+// Export single or batch Giấy biên nhận PDF (Admin/Reviewer: all, Unit: strictly own unit only)
+feeRouter.get('/receipts/pdf', requireAuth, async (req, res) => {
   try {
     const ids = String(req.query.ids ?? '')
       .split(',')
       .map(Number)
       .filter((n) => Number.isInteger(n) && n > 0);
     if (ids.length === 0) {
-      res.status(400).json({ error: 'Vui lòng chọn ít nhất một phiếu thu để xuất PDF.' });
+      res.status(400).json({ error: 'Vui lòng chọn ít nhất một giấy biên nhận để xuất PDF.' });
       return;
     }
 
     const db = await getDb();
     const rRes = await db.query<{
       id: number;
+      unit_id: number;
       receipt_no: string;
       payer_name: string;
       payer_address: string;
@@ -1727,6 +1727,11 @@ feeRouter.get('/receipts/pdf', requireAuth, requireRoles('admin', 'reviewer'), a
 
     if (rRes.rows.length === 0) {
       res.status(404).json({ error: 'Không tìm thấy giấy biên nhận.' });
+      return;
+    }
+
+    if (req.user!.role === 'unit' && rRes.rows.some((r) => r.unit_id !== req.user!.unit_id)) {
+      res.status(403).json({ error: 'Chi đoàn chỉ được phép xem và tải giấy biên nhận của đơn vị mình.' });
       return;
     }
 
