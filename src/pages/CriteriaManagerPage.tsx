@@ -11,6 +11,7 @@ import {
   Layers,
   AlertCircle,
   X,
+  ArrowLeft,
 } from 'lucide-react';
 import type {
   CriteriaGroup,
@@ -42,6 +43,7 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
   onSelectVersion,
   onVersionsChanged,
 }) => {
+  const [openedVersionId, setOpenedVersionId] = useState<number | null>(null);
   const [detail, setDetail] = useState<VersionDetailResponse | null>(null);
   const [sectionTab, setSectionTab] = useState<'fixed' | 'supplementary'>('fixed');
   const [loading, setLoading] = useState(false);
@@ -103,12 +105,12 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
   }
 
   useEffect(() => {
-    if (selectedVersionId) {
-      loadDetail(selectedVersionId);
+    if (openedVersionId) {
+      loadDetail(openedVersionId);
     } else {
       setDetail(null);
     }
-  }, [selectedVersionId]);
+  }, [openedVersionId]);
 
   async function handleDeleteVersion(v: ScorecardVersion) {
     const hasActive = (v.activeEvaluations ?? 0) > 0;
@@ -123,10 +125,13 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
     try {
       await apiFetch(`/api/scorecards/${v.id}`, { method: 'DELETE' });
       onVersionsChanged();
+      if (openedVersionId === v.id) {
+        setOpenedVersionId(null);
+        setDetail(null);
+      }
       if (selectedVersionId === v.id) {
         const remaining = versions.filter((item) => item.id !== v.id);
         if (remaining[0]) onSelectVersion(remaining[0].id);
-        else setDetail(null);
       }
       showToastMsg(`Đã xóa phiên bản bảng điểm ${v.code}.`);
     } catch (err) {
@@ -148,10 +153,13 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
       setForceDeleteTarget(null);
       setForceDeletePassword('');
       onVersionsChanged();
+      if (openedVersionId === deleted.id) {
+        setOpenedVersionId(null);
+        setDetail(null);
+      }
       if (selectedVersionId === deleted.id) {
         const remaining = versions.filter((item) => item.id !== deleted.id);
         if (remaining[0]) onSelectVersion(remaining[0].id);
-        else setDetail(null);
       }
       showToastMsg(`Đã xóa bắt buộc phiên bản bảng điểm ${deleted.code}.`);
     } catch (err) {
@@ -184,6 +192,7 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
         unit_type: 'dia_ban_dan_cu',
       });
       onSelectVersion(res.version.id);
+      setOpenedVersionId(res.version.id);
       onVersionsChanged();
       showToastMsg(`Đã tạo phiên bản bảng điểm mới (${res.version.code}).`);
     } catch (err) {
@@ -377,94 +386,194 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
     }
   }
 
-  if (loading && !detail) {
-    return <div className="card-surface p-10 text-center text-sm text-[var(--text-secondary)]">Đang tải bộ tiêu chí...</div>;
-  }
-  if (!detail) {
-    return (
-      <div className="space-y-4">
-        {error && (
-          <div role="alert" className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-sm flex items-center justify-between">
-            <span>{error}</span>
-            <button type="button" onClick={() => setError('')} className="cursor-pointer"><X className="w-4 h-4" /></button>
-          </div>
-        )}
-        <div className="card-surface p-10 text-center space-y-4">
-          <AlertCircle className="w-10 h-10 mx-auto text-[#005baa]" />
-          <div className="text-lg font-bold">Chưa có phiên bản bảng điểm nào</div>
-          <p className="text-sm text-[var(--text-secondary)] max-w-md mx-auto">
-            Hãy tạo phiên bản bảng điểm mới để thiết lập bộ 60 điểm cố định và 40 điểm bổ sung cho các Cơ sở Đoàn xã Tân Nhựt.
-          </p>
-          <button
-            type="button"
-            onClick={() => setShowNewVersion(true)}
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#005baa] hover:bg-[#004a8c] text-white text-sm font-semibold cursor-pointer"
-          >
-            <Plus className="w-4 h-4" /> Tạo phiên bản bảng điểm mới
-          </button>
-        </div>
+  const filteredVersions = versions.filter(
+    (v) => blockFilter === 'all' || (v.unit_type ?? 'all') === blockFilter,
+  );
 
-        {showNewVersion && (
-          <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
-            <form onSubmit={handleCreateVersion} className="card-surface max-w-md w-full p-6 space-y-4">
-              <h3 className="text-lg font-bold">Tạo phiên bản bảng điểm mới</h3>
-              <div className="space-y-3 text-sm">
-                <div>
-                  <label className="block font-medium mb-1">Tên bảng điểm *</label>
-                  <input
-                    required
-                    value={newVerForm.title}
-                    onChange={(e) => setNewVerForm({ ...newVerForm, title: e.target.value })}
-                    placeholder="Ví dụ: Bảng điểm đánh giá Cơ sở Đoàn năm 2026"
-                    className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-medium mb-1">Năm *</label>
-                    <input
-                      type="number"
-                      required
-                      value={newVerForm.year}
-                      onChange={(e) => setNewVerForm({ ...newVerForm, year: Number(e.target.value) })}
-                      className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-medium mb-1">Đợt đánh giá *</label>
-                    <input
-                      required
-                      value={newVerForm.period}
-                      onChange={(e) => setNewVerForm({ ...newVerForm, period: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
-                    />
-                  </div>
-                </div>
-              </div>
-              <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setShowNewVersion(false)} className="px-4 py-2 rounded-lg border border-[var(--border-color)] text-sm cursor-pointer">Hủy</button>
-                <button type="submit" disabled={creatingVersion} className="px-4 py-2 rounded-lg bg-[#005baa] text-white text-sm font-semibold disabled:opacity-60 cursor-pointer">
-                  {creatingVersion ? 'Đang tạo...' : 'Tạo mới'}
-                </button>
-              </div>
-            </form>
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  const { version, points, activeEvaluations, groups, items } = detail;
+  const version = detail?.version ?? null;
+  const points = detail?.points ?? null;
+  const activeEvaluations = detail?.activeEvaluations ?? 0;
+  const groups = detail?.groups ?? [];
+  const items = detail?.items ?? [];
   const filteredGroups = groups.filter((g) => g.section_type === sectionTab);
 
-  const isSectionLocked =
-    version.status === 'archived' ||
-    (activeEvaluations > 0 && (sectionTab === 'fixed' || version.supplementary_published));
+  const isSectionLocked = Boolean(
+    version &&
+      (version.status === 'archived' ||
+        (activeEvaluations > 0 && (sectionTab === 'fixed' || version.supplementary_published))),
+  );
 
   return (
     <div className="space-y-5">
-      {/* Header & Version Controls */}
-      <div className="card-surface p-5 space-y-4">
+      {!openedVersionId ? (
+        <>
+          {error && (
+            <div role="alert" className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-sm flex items-center justify-between">
+              <span>{error}</span>
+              <button type="button" onClick={() => setError('')} className="cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+          )}
+          {toast && (
+            <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-sm font-medium">
+              {toast}
+            </div>
+          )}
+
+          {/* List-only view: Danh sách các bộ tiêu chí theo từng khối */}
+          <div className="card-surface p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h1 className="text-lg font-bold">Danh sách bộ tiêu chí đánh giá Cơ sở Đoàn</h1>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Bấm vào tên bộ tiêu chí để xem và chỉnh sửa chi tiết các nhóm điểm cố định (60đ), bổ sung (40đ), điểm trừ và điểm liệt.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowNewVersion(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#005baa] hover:bg-[#004a8c] text-white text-xs font-semibold cursor-pointer shrink-0"
+              >
+                <Plus className="w-4 h-4" /> Tạo bộ tiêu chí mới
+              </button>
+            </div>
+
+            {/* Bộ lọc theo khối */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: `Tất cả khối (${versions.length})` },
+                  { id: 'dia_ban_dan_cu', label: 'Khối Địa bàn dân cư' },
+                  { id: 'co_quan', label: 'Khối Cơ quan hành chính' },
+                  { id: 'truong_hoc', label: 'Khối Trường học' },
+                ] as const
+              ).map((b) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => setBlockFilter(b.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                    blockFilter === b.id
+                      ? 'bg-[#005baa] text-white'
+                      : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {b.label}
+                </button>
+              ))}
+            </div>
+
+            {filteredVersions.length === 0 ? (
+              <div className="p-10 text-center space-y-3 rounded-xl bg-[var(--bg-subtle)]/50">
+                <AlertCircle className="w-9 h-9 mx-auto text-[#005baa] opacity-70" />
+                <div className="text-sm font-bold">Chưa có bộ tiêu chí nào trong khối này</div>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Bấm <strong>Tạo bộ tiêu chí mới</strong> để khởi tạo thang điểm cho khối tương ứng.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs sm:text-sm text-left border-collapse">
+                  <thead>
+                    <tr className="bg-[var(--bg-subtle)] text-[var(--text-secondary)] text-xs uppercase">
+                      <th className="py-2.5 px-3">Mã</th>
+                      <th className="py-2.5 px-3">Khối áp dụng</th>
+                      <th className="py-2.5 px-3">Tên bộ tiêu chí</th>
+                      <th className="py-2.5 px-3 text-center">Năm</th>
+                      <th className="py-2.5 px-3 text-center">Cố định / Bổ sung</th>
+                      <th className="py-2.5 px-3 text-center">Trạng thái</th>
+                      <th className="py-2.5 px-3 text-right">Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
+                    {filteredVersions.map((v) => (
+                      <tr key={v.id} className="hover:bg-[var(--bg-subtle)]/50 transition">
+                        <td className="py-3 px-3 font-mono font-bold text-xs text-[#005baa] dark:text-sky-400 whitespace-nowrap">
+                          {v.code}
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200">
+                            {SCORECARD_BLOCK_LABELS[v.unit_type ?? 'all'] ?? 'Tất cả các khối'}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectVersion(v.id);
+                              setOpenedVersionId(v.id);
+                            }}
+                            className="text-left font-semibold text-[var(--text-primary)] hover:text-[#005baa] dark:hover:text-sky-400 hover:underline cursor-pointer"
+                          >
+                            {v.title}
+                          </button>
+                          <div className="text-[11px] text-[var(--text-secondary)]">{v.period}</div>
+                        </td>
+                        <td className="py-3 px-3 text-center">{v.year}</td>
+                        <td className="py-3 px-3 text-center whitespace-nowrap">
+                          {v.points ? `${v.points.fixedMax}/60 • ${v.points.supplementaryConfiguredMax}/40` : '—'}
+                        </td>
+                        <td className="py-3 px-3 text-center whitespace-nowrap">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                              v.status === 'published'
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200'
+                                : v.status === 'archived'
+                                  ? 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200'
+                                  : 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200'
+                            }`}
+                          >
+                            {v.status === 'published' ? 'Đang áp dụng' : v.status === 'draft' ? 'Nháp' : 'Lưu trữ'}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onSelectVersion(v.id);
+                                setOpenedVersionId(v.id);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-[#005baa]/10 text-[#005baa] dark:text-sky-400 text-xs font-semibold hover:bg-[#005baa]/20 cursor-pointer"
+                            >
+                              Xem chi tiết
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteVersion(v)}
+                              className="p-1.5 rounded-lg hover:bg-red-100 dark:hover:bg-red-950/50 text-red-600 cursor-pointer"
+                              title="Xóa phiên bản bảng điểm"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </>
+      ) : loading || !version || !points ? (
+        <div className="card-surface p-10 text-center text-sm text-[var(--text-secondary)]">
+          Đang tải chi tiết bộ tiêu chí...
+        </div>
+      ) : (
+        <>
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => setOpenedVersionId(null)}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] text-xs font-semibold cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              Quay lại danh sách bộ tiêu chí
+            </button>
+          </div>
+
+          {/* Header & Version Controls */}
+          <div className="card-surface p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
             <div className="flex flex-wrap items-center gap-2">
@@ -799,91 +908,9 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
         </div>
       )}
 
-      {/* Version History Table */}
-      <div className="card-surface p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-sm font-bold">Danh sách các phiên bản bảng điểm theo từng khối</h2>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                { id: 'all', label: 'Tất cả khối' },
-                { id: 'dia_ban_dan_cu', label: 'Khối Địa bàn dân cư' },
-                { id: 'co_quan', label: 'Khối Cơ quan hành chính' },
-                { id: 'truong_hoc', label: 'Khối Trường học' },
-              ] as const
-            ).map((b) => (
-              <button
-                key={b.id}
-                type="button"
-                onClick={() => setBlockFilter(b.id)}
-                className={`px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                  blockFilter === b.id
-                    ? 'bg-[#005baa] text-white'
-                    : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                {b.label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs sm:text-sm text-left border-collapse">
-            <thead>
-              <tr className="bg-[var(--bg-subtle)] text-[var(--text-secondary)] text-xs uppercase">
-                <th className="py-2.5 px-3">Mã</th>
-                <th className="py-2.5 px-3">Khối áp dụng</th>
-                <th className="py-2.5 px-3">Tên bảng điểm</th>
-                <th className="py-2.5 px-3 text-center">Năm</th>
-                <th className="py-2.5 px-3 text-center">Cố định / Bổ sung</th>
-                <th className="py-2.5 px-3 text-center">Trạng thái</th>
-                <th className="py-2.5 px-3 text-right">Chọn</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--border-subtle)]">
-              {versions
-                .filter((v) => blockFilter === 'all' || (v.unit_type ?? 'all') === blockFilter)
-                .map((v) => (
-                  <tr key={v.id} className={v.id === version.id ? 'bg-blue-50/60 dark:bg-blue-950/20' : ''}>
-                    <td className="py-2.5 px-3 font-mono font-bold text-xs">{v.code}</td>
-                    <td className="py-2.5 px-3 whitespace-nowrap">
-                      <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200">
-                        {SCORECARD_BLOCK_LABELS[v.unit_type ?? 'all'] ?? 'Tất cả các khối'}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-3 font-medium">{v.title}</td>
-                    <td className="py-2.5 px-3 text-center">{v.year}</td>
-                    <td className="py-2.5 px-3 text-center">
-                      {v.points ? `${v.points.fixedMax}/60 • ${v.points.supplementaryConfiguredMax}/40` : '—'}
-                    </td>
-                    <td className="py-2.5 px-3 text-center">
-                      {v.status === 'published' ? 'Đang áp dụng' : v.status === 'draft' ? 'Nháp' : 'Lưu trữ'}
-                    </td>
-                    <td className="py-2.5 px-3 text-right">
-                      <div className="inline-flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => onSelectVersion(v.id)}
-                          className="text-xs font-semibold text-[#005baa] dark:text-sky-400 hover:underline cursor-pointer"
-                        >
-                          {v.id === version.id ? 'Đang xem' : 'Quản lý'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteVersion(v)}
-                          className="p-1 rounded hover:bg-red-100 dark:hover:bg-red-950/50 text-red-600 cursor-pointer"
-                          title="Xóa phiên bản bảng điểm"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      {/* End Detail View */}
+        </>
+      )}
 
       {/* Modal: New Version */}
       {showNewVersion && (
