@@ -14,11 +14,12 @@ import {
   ChevronDown,
   Users,
   QrCode,
+  Wallet,
 } from 'lucide-react';
 import type { AuthUser, ScorecardVersion } from '../types';
 import { ROLE_LABELS } from '../utils/api';
 
-export type NavTab = 'dashboard' | 'scoring' | 'criteria' | 'attendance' | 'users' | 'reports' | 'audit';
+export type NavTab = 'dashboard' | 'scoring' | 'fees' | 'criteria' | 'attendance' | 'users' | 'reports' | 'audit';
 
 interface LayoutProps {
   user: AuthUser;
@@ -67,6 +68,12 @@ export const Layout: React.FC<LayoutProps> = ({
       id: 'scoring',
       label: user.role === 'unit' ? 'Bảng tự đánh giá' : 'Hồ sơ & Đánh giá',
       icon: <ClipboardCheck className="w-4 h-4" />,
+      visible: true,
+    },
+    {
+      id: 'fees',
+      label: user.role === 'unit' ? 'Đoàn phí đơn vị' : 'Quản lý Đoàn phí',
+      icon: <Wallet className="w-4 h-4" />,
       visible: true,
     },
     {

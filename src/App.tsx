@@ -11,6 +11,7 @@ import { PublicCheckinPage } from './pages/PublicCheckinPage';
 import { AdminUsersUnitsPage } from './pages/AdminUsersUnitsPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { AuditLogPage } from './pages/AuditLogPage';
+import { FeeManagementPage } from './pages/FeeManagementPage';
 
 export function App() {
   const isPublicCheckin =
@@ -179,6 +180,8 @@ function AuthenticatedApp() {
           onDataChanged={() => loadDashboard(selectedVersionId)}
         />
       )}
+
+      {activeTab === 'fees' && <FeeManagementPage user={user} />}
 
       {activeTab === 'criteria' && (user.role === 'admin' || user.role === 'reviewer') && (
         <CriteriaManagerPage

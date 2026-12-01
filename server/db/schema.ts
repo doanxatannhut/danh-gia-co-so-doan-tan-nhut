@@ -241,5 +241,133 @@ export async function initSchema(db: DbClient): Promise<void> {
     ALTER TABLE criteria_items ADD COLUMN IF NOT EXISTS item_type TEXT NOT NULL DEFAULT 'normal';
     ALTER TABLE criteria_items DROP CONSTRAINT IF EXISTS criteria_items_max_score_check;
     ALTER TABLE criteria_items ADD CONSTRAINT criteria_items_max_score_check CHECK (max_score >= 0);
+
+    -- ==================== MODULE QUẢN LÝ THU, NỘP ĐOÀN PHÍ ====================
+    CREATE TABLE IF NOT EXISTS youth_members (
+      id SERIAL PRIMARY KEY,
+      unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE,
+      member_code TEXT NOT NULL DEFAULT '',
+      full_name TEXT NOT NULL,
+      dob TEXT NOT NULL DEFAULT '',
+      phone TEXT NOT NULL DEFAULT '',
+      join_date TEXT NOT NULL DEFAULT '',
+      position TEXT NOT NULL DEFAULT 'Đoàn viên',
+      fee_exempt BOOLEAN NOT NULL DEFAULT FALSE,
+      active BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS fee_periods (
+      id SERIAL PRIMARY KEY,
+      code TEXT UNIQUE NOT NULL,
+      name TEXT NOT NULL,
+      start_date TEXT NOT NULL,
+      end_date TEXT NOT NULL,
+      months_count INTEGER NOT NULL DEFAULT 1 CHECK (months_count >= 1),
+      monthly_fee_amount NUMERIC(12,0) NOT NULL CHECK (monthly_fee_amount >= 0),
+      remittance_rate NUMERIC(5,2) NOT NULL DEFAULT 33.33 CHECK (remittance_rate >= 0 AND remittance_rate <= 100),
+      apply_unit_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+      status TEXT NOT NULL CHECK (status IN ('draft', 'active', 'closed')) DEFAULT 'active',
+      note TEXT NOT NULL DEFAULT '',
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS fee_collections (
+      id SERIAL PRIMARY KEY,
+      tx_code TEXT UNIQUE NOT NULL,
+      period_id INTEGER NOT NULL REFERENCES fee_periods(id) ON DELETE CASCADE,
+      unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE,
+      member_id INTEGER NOT NULL REFERENCES youth_members(id) ON DELETE CASCADE,
+      amount NUMERIC(12,0) NOT NULL CHECK (amount > 0),
+      collected_date TEXT NOT NULL,
+      collector_name TEXT NOT NULL DEFAULT '',
+      payment_method TEXT NOT NULL DEFAULT 'cash' CHECK (payment_method IN ('cash', 'transfer')),
+      status TEXT NOT NULL CHECK (status IN ('pending', 'confirmed', 'cancelled')) DEFAULT 'confirmed',
+      note TEXT NOT NULL DEFAULT '',
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      confirmed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      confirmed_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS fee_remittances (
+      id SERIAL PRIMARY KEY,
+      tx_code TEXT UNIQUE NOT NULL,
+      period_id INTEGER NOT NULL REFERENCES fee_periods(id) ON DELETE CASCADE,
+      unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE,
+      amount NUMERIC(12,0) NOT NULL CHECK (amount > 0),
+      remitted_date TEXT NOT NULL,
+      payment_method TEXT NOT NULL DEFAULT 'cash' CHECK (payment_method IN ('cash', 'transfer')),
+      payer_name TEXT NOT NULL DEFAULT '',
+      receiver_name TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL CHECK (status IN ('pending_confirm', 'confirmed', 'needs_supplement')) DEFAULT 'pending_confirm',
+      note TEXT NOT NULL DEFAULT '',
+      supplement_note TEXT NOT NULL DEFAULT '',
+      confirmed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      confirmed_at TIMESTAMPTZ,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS fee_receipts (
+      id SERIAL PRIMARY KEY,
+      receipt_no TEXT UNIQUE NOT NULL,
+      source_type TEXT NOT NULL CHECK (source_type IN ('collection', 'remittance')),
+      source_id INTEGER NOT NULL,
+      period_id INTEGER NOT NULL REFERENCES fee_periods(id) ON DELETE CASCADE,
+      unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE,
+      payer_name TEXT NOT NULL,
+      payer_address TEXT NOT NULL DEFAULT '',
+      reason TEXT NOT NULL,
+      amount NUMERIC(12,0) NOT NULL,
+      amount_in_words TEXT NOT NULL,
+      receipt_date TEXT NOT NULL,
+      print_count INTEGER NOT NULL DEFAULT 0,
+      last_printed_at TIMESTAMPTZ,
+      last_printed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (source_type, source_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS fee_documents (
+      id SERIAL PRIMARY KEY,
+      period_id INTEGER REFERENCES fee_periods(id) ON DELETE SET NULL,
+      unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE,
+      doc_type TEXT NOT NULL CHECK (doc_type IN ('receipt', 'collection_book', 'remittance_book', 'bank_slip', 'summary_table', 'inspection_minutes', 'other')),
+      title TEXT NOT NULL,
+      original_name TEXT NOT NULL,
+      stored_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      uploaded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS fee_inspections (
+      id SERIAL PRIMARY KEY,
+      period_id INTEGER NOT NULL REFERENCES fee_periods(id) ON DELETE CASCADE,
+      unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE,
+      status TEXT NOT NULL CHECK (status IN ('pending', 'matched', 'needs_supplement', 'confirmed')) DEFAULT 'pending',
+      discrepancy_summary TEXT NOT NULL DEFAULT '',
+      reviewer_note TEXT NOT NULL DEFAULT '',
+      unit_request_note TEXT NOT NULL DEFAULT '',
+      inspected_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      inspected_at TIMESTAMPTZ,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (period_id, unit_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_youth_members_unit ON youth_members(unit_id);
+    CREATE INDEX IF NOT EXISTS idx_fee_collections_period_unit ON fee_collections(period_id, unit_id);
+    CREATE INDEX IF NOT EXISTS idx_fee_collections_member ON fee_collections(period_id, member_id);
+    CREATE INDEX IF NOT EXISTS idx_fee_remittances_period_unit ON fee_remittances(period_id, unit_id);
+    CREATE INDEX IF NOT EXISTS idx_fee_receipts_period ON fee_receipts(period_id, unit_id);
+    CREATE INDEX IF NOT EXISTS idx_fee_documents_unit ON fee_documents(unit_id, period_id);
   `);
 }
