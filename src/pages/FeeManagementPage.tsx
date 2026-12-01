@@ -992,8 +992,9 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                       {isPaidUnit ? 'ĐÃ NỘP ĐỦ ĐOÀN PHÍ' : 'CHƯA NỘP ĐỦ ĐOÀN PHÍ'}
                     </div>
                     <div className="text-xs mt-1 opacity-90">
-                      Thời hạn hoàn thành: <strong>{formatDateVi(currentPeriod.end_date)}</strong> • Mức thu:{' '}
-                      <strong>{formatVnd(currentPeriod.member_period_fee)}/ĐV</strong> (Trích nộp Đoàn xã {currentPeriod.remittance_rate}%)
+                      Thời hạn hoàn thành: <strong>{formatDateVi(currentPeriod.end_date)}</strong> • Có lương:{' '}
+                      <strong>{formatVnd(currentPeriod.salaried_fee_amount ?? 5000)}/tháng</strong> • Không lương:{' '}
+                      <strong>{formatVnd(currentPeriod.unsalaried_fee_amount ?? 2000)}/tháng</strong> × {currentPeriod.months_count} tháng (Trích nộp Đoàn xã {currentPeriod.remittance_rate}%)
                     </div>
                   </div>
                 </div>
@@ -1818,6 +1819,18 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                     type="button"
                     onClick={() => {
                       setEditingPeriod(null);
+                      setPeriodForm({
+                        name: `Đoàn phí 6 tháng đầu năm ${new Date().getFullYear()}`,
+                        start_date: `${new Date().getFullYear()}-01-01`,
+                        end_date: `${new Date().getFullYear()}-06-30`,
+                        months_count: 6,
+                        monthly_fee_amount: 2000,
+                        salaried_fee_amount: 5000,
+                        unsalaried_fee_amount: 2000,
+                        remittance_rate: 33.3333,
+                        status: 'active',
+                        note: '',
+                      });
                       setShowPeriodModal(true);
                     }}
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#005baa] text-white text-xs font-semibold cursor-pointer"
@@ -1841,16 +1854,16 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                         </div>
                         <div className="grid grid-cols-2 gap-2 text-xs">
                           <div>
-                            Thời gian: <strong>{formatDateVi(p.start_date)} – {formatDateVi(p.end_date)}</strong>
+                            Thời gian: <strong>{formatDateVi(p.start_date)} – {formatDateVi(p.end_date)}</strong> ({p.months_count} tháng)
                           </div>
                           <div>
-                            Mức thu: <strong>{formatVnd(p.monthly_fee_amount)}/tháng × {p.months_count} tháng</strong>
+                            Có lương: <strong className="text-[#005baa] dark:text-sky-400">{formatVnd(p.salaried_fee_amount ?? 5000)}/tháng</strong>
                           </div>
                           <div>
-                            Tổng/ĐV: <strong className="text-[#005baa] dark:text-sky-400">{formatVnd(p.member_period_fee)}</strong>
+                            Không lương: <strong>{formatVnd(p.unsalaried_fee_amount ?? p.monthly_fee_amount ?? 2000)}/tháng</strong>
                           </div>
                           <div>
-                            Tỷ lệ nộp Đoàn xã: <strong className="text-emerald-700 dark:text-emerald-400">{p.remittance_rate}%</strong>
+                            Trích nộp Đoàn xã: <strong className="text-emerald-700 dark:text-emerald-400">{p.remittance_rate}%</strong>
                           </div>
                         </div>
                         <div className="flex items-center gap-2 pt-2 border-t border-[var(--border-subtle)]">

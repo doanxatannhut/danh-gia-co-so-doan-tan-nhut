@@ -152,13 +152,15 @@ feeRouter.post('/periods', requireAuth, requireRoles('admin', 'reviewer'), async
     const name = String(req.body?.name ?? '').trim();
     const startDate = String(req.body?.start_date ?? '').trim();
     const endDate = String(req.body?.end_date ?? '').trim();
-    const monthsCount = Math.max(1, Number(req.body?.months_count) || 1);
-    const unsalariedFeeAmount = req.body?.unsalaried_fee_amount !== undefined
-      ? Number(req.body.unsalaried_fee_amount)
-      : Number(req.body?.monthly_fee_amount ?? 2000);
+    const monthsCount = Math.max(1, Number(req.body?.months_count) || 6);
     const salariedFeeAmount = req.body?.salaried_fee_amount !== undefined
       ? Number(req.body.salaried_fee_amount)
-      : (req.body?.monthly_fee_amount !== undefined && req.body?.unsalaried_fee_amount === undefined ? Number(req.body.monthly_fee_amount) : 5000);
+      : 5000;
+    const unsalariedFeeAmount = req.body?.unsalaried_fee_amount !== undefined
+      ? Number(req.body.unsalaried_fee_amount)
+      : req.body?.monthly_fee_amount !== undefined
+        ? Number(req.body.monthly_fee_amount)
+        : 2000;
     const monthlyFeeAmount = unsalariedFeeAmount;
     const remittanceRate = Number(req.body?.remittance_rate);
     const applyUnitIds = Array.isArray(req.body?.apply_unit_ids)
@@ -2098,13 +2100,13 @@ feeRouter.get('/export/excel', requireAuth, async (req, res) => {
     wb.creator = 'Dashboard Tuổi trẻ Tân Nhựt';
 
     const ws = wb.addWorksheet('Tổng hợp Đoàn phí');
-    ws.mergeCells('A1:J1');
+    ws.mergeCells('A1:L1');
     ws.getCell('A1').value = 'ĐOÀN TNCS HỒ CHÍ MINH XÃ TÂN NHỰT – BÁO CÁO THU, NỘP ĐOÀN PHÍ';
     ws.getCell('A1').font = { bold: true, size: 13, color: { argb: 'FF005BAA' } };
     ws.getCell('A1').alignment = { horizontal: 'center' };
 
-    ws.mergeCells('A2:J2');
-    ws.getCell('A2').value = `Kỳ thu: ${period.name} (${period.start_date} – ${period.end_date}) | Mức thu: ${formatVnd(Number(period.monthly_fee_amount))}/tháng × ${period.months_count} tháng | Nộp Đoàn xã: ${period.remittance_rate}%`;
+    ws.mergeCells('A2:L2');
+    ws.getCell('A2').value = `Kỳ thu: ${period.name} (${period.start_date} – ${period.end_date}) | Có lương: ${formatVnd(Number(period.salaried_fee_amount ?? 5000))}/tháng • Không lương: ${formatVnd(Number(period.unsalaried_fee_amount ?? 2000))}/tháng × ${period.months_count} tháng | Trích nộp Đoàn xã: ${period.remittance_rate}%`;
     ws.getCell('A2').font = { italic: true, size: 10 };
     ws.getCell('A2').alignment = { horizontal: 'center' };
     ws.addRow([]);
@@ -2112,11 +2114,13 @@ feeRouter.get('/export/excel', requireAuth, async (req, res) => {
     const header = ws.addRow([
       'Mã ĐV',
       'Tên Cơ sở Đoàn',
-      'ĐV phải đóng',
-      'Tổng phải thu',
+      'Tổng ĐV',
+      'ĐV có lương',
+      'ĐV không lương',
+      'Tổng cơ sở thu',
       'Đã thu',
       'Còn chưa thu',
-      'Phải nộp Đoàn xã',
+      'Trích nộp Đoàn xã',
       'Đã nộp xác nhận',
       'Còn phải nộp',
       'Hoàn thành (%)',
@@ -2132,6 +2136,8 @@ feeRouter.get('/export/excel', requireAuth, async (req, res) => {
         r.unit_code,
         r.unit_name,
         r.liable_members,
+        r.salaried_count,
+        r.unsalaried_count,
         r.total_due,
         r.total_collected,
         r.total_remaining_collect,
@@ -2144,8 +2150,10 @@ feeRouter.get('/export/excel', requireAuth, async (req, res) => {
 
     ws.columns = [
       { width: 14 },
-      { width: 32 },
-      { width: 13 },
+      { width: 34 },
+      { width: 10 },
+      { width: 12 },
+      { width: 14 },
       { width: 16 },
       { width: 16 },
       { width: 16 },
@@ -2193,7 +2201,7 @@ feeRouter.get('/export/pdf', requireAuth, async (req, res) => {
     doc.font(fBold).fontSize(13).fillColor('#005baa').text('ĐOÀN TNCS HỒ CHÍ MINH XÃ TÂN NHỰT – DASHBOARD TUỔI TRẺ TÂN NHỰT', { align: 'center' });
     doc.font(fBold).fontSize(12).fillColor('#0f172a').text(`BÁO CÁO TÌNH HÌNH THU, NỘP ĐOÀN PHÍ – ${period.name.toUpperCase()}`, { align: 'center' });
     doc.font(fReg).fontSize(9).fillColor('#475569').text(
-      `Thời gian: ${period.start_date} – ${period.end_date} | Mức thu: ${formatVnd(Number(period.monthly_fee_amount))}/tháng × ${period.months_count} tháng | Tỷ lệ nộp Đoàn xã: ${period.remittance_rate}%`,
+      `Thời gian: ${period.start_date} – ${period.end_date} | Có lương: ${formatVnd(Number(period.salaried_fee_amount ?? 5000))}/tháng • Không lương: ${formatVnd(Number(period.unsalaried_fee_amount ?? 2000))}/tháng × ${period.months_count} tháng | Trích nộp Đoàn xã: ${period.remittance_rate}%`,
       { align: 'center' },
     );
     doc.moveDown(1);
