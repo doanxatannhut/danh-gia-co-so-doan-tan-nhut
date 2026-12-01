@@ -207,6 +207,9 @@ interface FeeReceiptItem {
   unit_name: string;
   payer_name: string;
   payer_address: string;
+  payer_cccd?: string;
+  payer_cccd_date?: string;
+  receiver_name?: string;
   reason: string;
   amount: number;
   amount_in_words: string;
@@ -311,19 +314,15 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
   });
 
   const [showCollectModal, setShowCollectModal] = useState(false);
-  const [collectMode, setCollectMode] = useState<'unit' | 'single'>('unit');
   const [collectUnitId, setCollectUnitId] = useState<string>('');
-  const [modalUnitMembers, setModalUnitMembers] = useState<LedgerMember[]>([]);
-  const [loadingModalMembers, setLoadingModalMembers] = useState(false);
+  const [collectPaidCount, setCollectPaidCount] = useState<string>('5');
   const [collectForm, setCollectForm] = useState({
-    member_id: '',
     amount: '',
     collected_date: new Date().toISOString().slice(0, 10),
     collector_name: user.full_name,
     payment_method: 'cash' as 'cash' | 'transfer',
     note: '',
   });
-  const [batchSelectedIds, setBatchSelectedIds] = useState<number[]>([]);
 
   const [showRemitModal, setShowRemitModal] = useState(false);
   const [remitForm, setRemitForm] = useState({
@@ -332,9 +331,20 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
     remitted_date: new Date().toISOString().slice(0, 10),
     payment_method: 'transfer' as 'cash' | 'transfer',
     payer_name: '',
+    payer_cccd: '',
+    payer_cccd_date: '',
     receiver_name: user.full_name,
     status: 'confirmed' as 'pending_confirm' | 'confirmed',
     note: '',
+  });
+
+  const [receiptEditForm, setReceiptEditForm] = useState({
+    payer_name: '',
+    payer_cccd: '',
+    payer_cccd_date: '',
+    receiver_name: '',
+    reason: '',
+    receipt_date: '',
   });
 
   const [inspectTarget, setInspectTarget] = useState<UnitFeeSummary | null>(null);
@@ -408,9 +418,13 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
         const ov = await apiFetch<OverviewResponse>(`/api/fees/overview?${pParam}`);
         setOverview(ov);
       } else if (subTab === 'collections') {
-        const col = await apiFetch<{ ledger: LedgerMember[]; transactions: CollectionTx[] }>(
-          `/api/fees/collections?${pParam}${uParam}`,
-        );
+        const [ov, col] = await Promise.all([
+          apiFetch<OverviewResponse>(`/api/fees/overview?${pParam}`),
+          apiFetch<{ ledger: LedgerMember[]; transactions: CollectionTx[] }>(
+            `/api/fees/collections?${pParam}${uParam}`,
+          ),
+        ]);
+        setOverview(ov);
         setLedger(col.ledger);
         setCollections(col.transactions);
       } else if (subTab === 'remittances') {
@@ -446,41 +460,16 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
   );
 
   useEffect(() => {
-    if (!showCollectModal || !selectedPeriodId || !collectUnitId) {
-      setModalUnitMembers([]);
-      return;
-    }
-    let cancelled = false;
-    setLoadingModalMembers(true);
-    apiFetch<{ ledger: LedgerMember[] }>(
-      `/api/fees/collections?periodId=${selectedPeriodId}&unitId=${collectUnitId}`,
-    )
-      .then((res) => {
-        if (cancelled) return;
-        setModalUnitMembers(res.ledger);
-        const unpaid = res.ledger.filter((m) => m.remaining_amount > 0);
-        setBatchSelectedIds(unpaid.map((m) => m.member_id));
-        setCollectForm((prev) => {
-          const existsInUnit = res.ledger.some((m) => String(m.member_id) === prev.member_id);
-          if (existsInUnit) return prev;
-          const first = unpaid[0] ?? res.ledger[0];
-          return {
-            ...prev,
-            member_id: first ? String(first.member_id) : '',
-            amount: first ? String(first.remaining_amount || currentPeriod?.member_period_fee || '') : '',
-          };
-        });
-      })
-      .catch((err) => {
-        if (!cancelled) notify('err', (err as Error).message);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingModalMembers(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [showCollectModal, selectedPeriodId, collectUnitId, currentPeriod?.member_period_fee, notify]);
+    if (!previewReceipt) return;
+    setReceiptEditForm({
+      payer_name: previewReceipt.payer_name || '',
+      payer_cccd: previewReceipt.payer_cccd || '',
+      payer_cccd_date: previewReceipt.payer_cccd_date || '',
+      receiver_name: previewReceipt.receiver_name || user.full_name,
+      reason: previewReceipt.reason || '',
+      receipt_date: previewReceipt.receipt_date || new Date().toISOString().slice(0, 10),
+    });
+  }, [previewReceipt, user.full_name]);
 
   // ==================== ACTIONS ====================
 
@@ -545,6 +534,43 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
     }
   }
 
+  async function handleUpdateMemberCount(unit: UnitFeeSummary) {
+    const raw = window.prompt(`Nhập tổng số lượng đoàn viên của ${unit.unit_name}:`, String(unit.liable_members));
+    if (raw === null) return;
+    const count = Math.floor(Number(raw));
+    if (Number.isNaN(count) || count < 0 || count > 500) {
+      notify('err', 'Số lượng đoàn viên phải là số nguyên từ 0 đến 500.');
+      return;
+    }
+    try {
+      await apiFetch(`/api/fees/units/${unit.unit_id}/member-count`, {
+        method: 'PATCH',
+        body: JSON.stringify({ member_count: count }),
+      });
+      notify('ok', `Đã cập nhật ${unit.unit_name}: ${count} đoàn viên.`);
+      await loadBase();
+      await loadActiveData();
+    } catch (err) {
+      notify('err', (err as Error).message);
+    }
+  }
+
+  async function handleSaveReceiptMeta(e: React.FormEvent) {
+    e.preventDefault();
+    if (!previewReceipt) return;
+    try {
+      const res = await apiFetch<{ receipt: FeeReceiptItem }>(`/api/fees/receipts/${previewReceipt.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(receiptEditForm),
+      });
+      setPreviewReceipt(res.receipt);
+      notify('ok', 'Đã lưu thông tin Giấy biên nhận (Biểu mẫu số 08).');
+      await loadActiveData();
+    } catch (err) {
+      notify('err', (err as Error).message);
+    }
+  }
+
   async function handleRecordCollection(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedPeriodId) return;
@@ -553,47 +579,21 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
       return;
     }
     try {
-      if (collectMode === 'single') {
-        await apiFetch('/api/fees/collections', {
-          method: 'POST',
-          body: JSON.stringify({
-            period_id: selectedPeriodId,
-            member_id: Number(collectForm.member_id),
-            amount: Number(collectForm.amount),
-            collected_date: collectForm.collected_date,
-            collector_name: collectForm.collector_name,
-            payment_method: collectForm.payment_method,
-            note: collectForm.note,
-          }),
-        });
-        notify('ok', 'Đã ghi nhận giao dịch thu Đoàn phí.');
-      } else {
-        const items = batchSelectedIds
-          .map((id) => modalUnitMembers.find((m) => m.member_id === id))
-          .filter((m): m is LedgerMember => Boolean(m && m.remaining_amount > 0))
-          .map((m) => ({
-            member_id: m.member_id,
-            amount: m.remaining_amount,
-          }));
-        if (items.length === 0) {
-          notify('err', 'Vui lòng chọn ít nhất một đoàn viên còn thiếu Đoàn phí trong Chi đoàn.');
-          return;
-        }
-        const unitLabel = units.find((u) => String(u.id) === collectUnitId)?.name ?? 'Chi đoàn';
-        const res = await apiFetch<{ count: number }>('/api/fees/collections', {
-          method: 'POST',
-          body: JSON.stringify({
-            period_id: selectedPeriodId,
-            collected_date: collectForm.collected_date,
-            collector_name: collectForm.collector_name,
-            payment_method: collectForm.payment_method,
-            note: collectForm.note || `Thu Đoàn phí theo ${unitLabel}`,
-            items,
-          }),
-        });
-        notify('ok', `Đã ghi nhận thu Đoàn phí cho ${res.count} đoàn viên thuộc ${unitLabel}.`);
-        setBatchSelectedIds([]);
-      }
+      const unitLabel = units.find((u) => String(u.id) === collectUnitId)?.name ?? 'Chi đoàn';
+      const res = await apiFetch<{ count: number }>('/api/fees/collections/by-unit', {
+        method: 'POST',
+        body: JSON.stringify({
+          period_id: selectedPeriodId,
+          unit_id: Number(collectUnitId),
+          paid_member_count: Number(collectPaidCount) || undefined,
+          amount: Number(collectForm.amount) || undefined,
+          collected_date: collectForm.collected_date,
+          collector_name: collectForm.collector_name,
+          payment_method: collectForm.payment_method,
+          note: collectForm.note || `Thu Đoàn phí – ${unitLabel}`,
+        }),
+      });
+      notify('ok', `Đã ghi nhận thu Đoàn phí cho ${unitLabel} (${res.count} suất ĐV).`);
       setShowCollectModal(false);
       await loadActiveData();
     } catch (err) {
@@ -650,6 +650,8 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
           remitted_date: remitForm.remitted_date,
           payment_method: remitForm.payment_method,
           payer_name: remitForm.payer_name,
+          payer_cccd: remitForm.payer_cccd,
+          payer_cccd_date: remitForm.payer_cccd_date,
           receiver_name: remitForm.receiver_name,
           status: remitForm.status,
           note: remitForm.note,
@@ -1343,7 +1345,7 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
               </div>
             )}
 
-            {/* ==================== TAB 2: SỔ THU ĐOÀN PHÍ ==================== */}
+            {/* ==================== TAB 2: SỔ THU ĐOÀN PHÍ (THEO SỐ LƯỢNG ĐOÀN VIÊN TỪNG CHI ĐOÀN) ==================== */}
             {subTab === 'collections' && (
               <div className="space-y-5">
                 <div className="card-surface p-4 flex flex-wrap items-center justify-between gap-3">
@@ -1353,7 +1355,7 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                       onChange={(e) => setSelectedUnitFilter(e.target.value)}
                       className="px-3 py-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] text-xs font-medium"
                     >
-                      <option value="">Tất cả Cơ sở Đoàn</option>
+                      <option value="">Tất cả Cơ sở Đoàn ({units.length})</option>
                       {units.map((u) => (
                         <option key={u.id} value={u.id}>
                           {u.code} – {u.name}
@@ -1366,7 +1368,7 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                         type="text"
                         value={searchText}
                         onChange={(e) => setSearchText(e.target.value)}
-                        placeholder="Tìm đoàn viên, mã ĐV..."
+                        placeholder="Tìm tên Chi đoàn, mã ĐV..."
                         className="pl-9 pr-3 py-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] text-xs w-56"
                       />
                     </div>
@@ -1376,24 +1378,13 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                     <button
                       type="button"
                       onClick={() => {
-                        setMemberForm((f) => ({ ...f, unit_id: selectedUnitFilter || String(units[0]?.id ?? '') }));
-                        setShowMemberModal(true);
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--border-color)] text-xs font-semibold hover:bg-[var(--bg-subtle)] cursor-pointer"
-                    >
-                      <Users className="w-4 h-4 text-[#005baa]" />
-                      Thêm đoàn viên
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
                         const defaultUnit = selectedUnitFilter || String(units[0]?.id ?? '');
-                        setCollectMode('unit');
+                        const summary = (overview?.units ?? []).find((x) => String(x.unit_id) === defaultUnit);
+                        const unpaidCnt = summary?.unpaid_count ?? summary?.liable_members ?? 5;
                         setCollectUnitId(defaultUnit);
+                        setCollectPaidCount(String(unpaidCnt));
                         setCollectForm({
-                          member_id: '',
-                          amount: String(currentPeriod?.member_period_fee || ''),
+                          amount: String(summary ? summary.total_remaining_collect : unpaidCnt * (currentPeriod?.member_period_fee ?? 0)),
                           collected_date: new Date().toISOString().slice(0, 10),
                           collector_name: user.full_name,
                           payment_method: 'cash',
@@ -1401,32 +1392,10 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                         });
                         setShowCollectModal(true);
                       }}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#005baa] text-white text-xs font-semibold hover:bg-[#004a8c] cursor-pointer"
-                    >
-                      <CheckCircle2 className="w-4 h-4" />
-                      Thu theo Chi đoàn
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const defaultUnit = selectedUnitFilter || String(units[0]?.id ?? '');
-                        setCollectMode('single');
-                        setCollectUnitId(defaultUnit);
-                        setCollectForm({
-                          member_id: '',
-                          amount: String(currentPeriod?.member_period_fee || ''),
-                          collected_date: new Date().toISOString().slice(0, 10),
-                          collector_name: user.full_name,
-                          payment_method: 'cash',
-                          note: '',
-                        });
-                        setShowCollectModal(true);
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#005baa]/30 text-[#005baa] dark:text-sky-400 text-xs font-semibold hover:bg-[#005baa]/10 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#005baa] text-white text-xs font-semibold hover:bg-[#004a8c] cursor-pointer"
                     >
                       <Plus className="w-4 h-4" />
-                      Thu từng đoàn viên
+                      Ghi nhận thu theo Chi đoàn
                     </button>
 
                     <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--border-color)] text-xs font-semibold hover:bg-[var(--bg-subtle)] cursor-pointer">
@@ -1437,71 +1406,94 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                   </div>
                 </div>
 
-                {/* Sổ cộng dồn theo đoàn viên */}
+                {/* Sổ thu theo số lượng đoàn viên của từng Chi đoàn (không cần nhập tên từng đoàn viên) */}
                 <div className="card-surface p-5 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h3 className="font-bold text-sm">Sổ theo dõi đóng Đoàn phí theo đoàn viên (tự động cộng dồn)</h3>
-                    <span className="text-xs text-[var(--text-secondary)]">{filteredLedger.length} đoàn viên</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-bold text-sm">Sổ thu Đoàn phí theo từng Chi đoàn (quản lý theo số lượng đoàn viên)</h3>
+                      <p className="text-xs text-[var(--text-secondary)]">
+                        Mức thu kỳ này: <strong>{formatVnd(currentPeriod?.member_period_fee ?? 0)}/đoàn viên</strong> • Bấm vào số đoàn viên để điều chỉnh nhanh số lượng.
+                      </p>
+                    </div>
                   </div>
-                  <div className="overflow-x-auto">
+                  <div className="overflow-x-auto max-h-[460px]">
                     <table className="w-full text-xs">
-                      <thead>
+                      <thead className="sticky top-0 bg-[var(--bg-surface)]">
                         <tr className="border-b border-[var(--border-subtle)] text-left uppercase text-[var(--text-secondary)]">
-                          <th className="py-2.5 px-2.5">Họ tên đoàn viên</th>
-                          <th className="py-2.5 px-2.5">Chi đoàn</th>
-                          <th className="py-2.5 px-2.5 text-right">Phải đóng</th>
-                          <th className="py-2.5 px-2.5 text-right">Đã đóng</th>
+                          <th className="py-2.5 px-2.5">Mã ĐV</th>
+                          <th className="py-2.5 px-2.5">Cơ sở Đoàn</th>
+                          <th className="py-2.5 px-2.5 text-center">Số lượng ĐV</th>
+                          <th className="py-2.5 px-2.5 text-right">Tổng phải thu</th>
+                          <th className="py-2.5 px-2.5 text-right">Đã thu</th>
                           <th className="py-2.5 px-2.5 text-right">Còn thiếu</th>
-                          <th className="py-2.5 px-2.5">Ngày thu gần nhất</th>
-                          <th className="py-2.5 px-2.5">Trạng thái</th>
+                          <th className="py-2.5 px-2.5 text-center">Hoàn thành</th>
                           <th className="py-2.5 px-2.5 text-right">Thao tác</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--border-subtle)]">
-                        {filteredLedger.length === 0 ? (
-                          <tr>
-                            <td colSpan={8} className="py-8 text-center text-[var(--text-secondary)]">
-                              Chưa có đoàn viên nào. Hãy bấm <strong>Thêm đoàn viên</strong> hoặc <strong>Nhập Excel</strong> (Cột A: Mã/Tên Chi đoàn, Cột B: Họ tên, Cột C: Số tiền).
-                            </td>
-                          </tr>
-                        ) : (
-                          filteredLedger.map((m) => (
-                            <tr key={m.member_id} className="hover:bg-[var(--bg-subtle)]/50">
-                              <td className="py-2 px-2.5 font-semibold">{m.full_name}</td>
-                              <td className="py-2 px-2.5 text-[var(--text-secondary)]">{m.unit_name}</td>
-                              <td className="py-2 px-2.5 text-right">{formatVnd(m.due_amount)}</td>
-                              <td className="py-2 px-2.5 text-right text-emerald-700 dark:text-emerald-400 font-semibold">{formatVnd(m.paid_amount)}</td>
-                              <td className="py-2 px-2.5 text-right text-amber-700 dark:text-amber-400 font-semibold">{formatVnd(m.remaining_amount)}</td>
-                              <td className="py-2 px-2.5">{formatDateVi(m.last_collected_date)}</td>
-                              <td className="py-2 px-2.5">
-                                <MemberStatusBadge status={m.status} />
+                        {(overview?.units ?? [])
+                          .filter((u) => {
+                            if (selectedUnitFilter && String(u.unit_id) !== selectedUnitFilter) return false;
+                            const q = searchText.trim().toLowerCase();
+                            if (!q) return true;
+                            return u.unit_name.toLowerCase().includes(q) || u.unit_code.toLowerCase().includes(q);
+                          })
+                          .map((u) => (
+                            <tr key={u.unit_id} className="hover:bg-[var(--bg-subtle)]/50">
+                              <td className="py-2 px-2.5 font-mono font-semibold text-[#005baa] dark:text-sky-400">{u.unit_code}</td>
+                              <td className="py-2 px-2.5 font-medium">{u.unit_name}</td>
+                              <td className="py-2 px-2.5 text-center">
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateMemberCount(u)}
+                                  title="Bấm để sửa số lượng đoàn viên"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--bg-subtle)] hover:bg-[#005baa]/10 hover:text-[#005baa] font-bold cursor-pointer"
+                                >
+                                  <Users className="w-3 h-3" />
+                                  {u.liable_members} ĐV
+                                </button>
                               </td>
-                              <td className="py-2 px-2.5 text-right">
-                                {m.remaining_amount > 0 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setCollectMode('single');
-                                      setCollectUnitId(String(m.unit_id));
-                                      setCollectForm({
-                                        member_id: String(m.member_id),
-                                        amount: String(m.remaining_amount),
-                                        collected_date: new Date().toISOString().slice(0, 10),
-                                        collector_name: user.full_name,
-                                        payment_method: 'cash',
-                                        note: '',
-                                      });
-                                      setShowCollectModal(true);
-                                    }}
-                                    className="px-2.5 py-1 rounded-lg bg-[#005baa]/10 text-[#005baa] dark:text-sky-400 font-semibold hover:bg-[#005baa]/20 cursor-pointer"
-                                  >
-                                    Thu tiền
-                                  </button>
-                                )}
+                              <td className="py-2 px-2.5 text-right">{formatVnd(u.total_due)}</td>
+                              <td className="py-2 px-2.5 text-right text-emerald-700 dark:text-emerald-400 font-semibold">
+                                {formatVnd(u.total_collected)}
+                              </td>
+                              <td className="py-2 px-2.5 text-right text-amber-700 dark:text-amber-400 font-semibold">
+                                {formatVnd(u.total_remaining_collect)}
+                              </td>
+                              <td className="py-2 px-2.5 text-center">
+                                <span
+                                  className={`inline-block px-2 py-0.5 rounded-full font-semibold ${
+                                    u.completion_pct >= 100
+                                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                      : 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300'
+                                  }`}
+                                >
+                                  {u.completion_pct}%
+                                </span>
+                              </td>
+                              <td className="py-2 px-2.5 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const unpaidCnt = u.unpaid_count > 0 ? u.unpaid_count : u.liable_members;
+                                    setCollectUnitId(String(u.unit_id));
+                                    setCollectPaidCount(String(unpaidCnt));
+                                    setCollectForm({
+                                      amount: String(u.total_remaining_collect > 0 ? u.total_remaining_collect : u.total_due),
+                                      collected_date: new Date().toISOString().slice(0, 10),
+                                      collector_name: user.full_name,
+                                      payment_method: 'cash',
+                                      note: '',
+                                    });
+                                    setShowCollectModal(true);
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-[#005baa] text-white font-semibold hover:bg-[#004a8c] cursor-pointer"
+                                >
+                                  Thu Đoàn phí
+                                </button>
                               </td>
                             </tr>
-                          ))
-                        )}
+                          ))}
                       </tbody>
                     </table>
                   </div>
@@ -1597,6 +1589,8 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                         remitted_date: new Date().toISOString().slice(0, 10),
                         payment_method: 'transfer',
                         payer_name: '',
+                        payer_cccd: '',
+                        payer_cccd_date: '',
                         receiver_name: user.full_name,
                         status: 'confirmed',
                         note: '',
@@ -2391,186 +2385,87 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
         {showCollectModal && (
           <Modal title="Ghi nhận thu Đoàn phí theo Chi đoàn" onClose={() => setShowCollectModal(false)}>
             <form onSubmit={handleRecordCollection} className="space-y-3 text-xs">
-              {/* Chọn chế độ thu */}
-              <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[var(--bg-subtle)]">
-                <button
-                  type="button"
-                  onClick={() => setCollectMode('unit')}
-                  className={`py-2 rounded-lg font-semibold transition cursor-pointer ${
-                    collectMode === 'unit'
-                      ? 'bg-[#005baa] text-white shadow-xs'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  Thu cả Chi đoàn
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCollectMode('single')}
-                  className={`py-2 rounded-lg font-semibold transition cursor-pointer ${
-                    collectMode === 'single'
-                      ? 'bg-[#005baa] text-white shadow-xs'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  Thu từng đoàn viên
-                </button>
-              </div>
-
-              {/* Bước 1: Luôn chọn Chi đoàn */}
               <div>
                 <label className="font-semibold block mb-1">Chi đoàn *</label>
                 <select
                   required
                   value={collectUnitId}
                   onChange={(e) => {
-                    setCollectUnitId(e.target.value);
-                    setCollectForm((prev) => ({ ...prev, member_id: '' }));
+                    const uid = e.target.value;
+                    setCollectUnitId(uid);
+                    const u = (overview?.units ?? []).find((x) => String(x.unit_id) === uid);
+                    if (u) {
+                      const cnt = u.unpaid_count > 0 ? u.unpaid_count : u.liable_members;
+                      setCollectPaidCount(String(cnt));
+                      setCollectForm((prev) => ({
+                        ...prev,
+                        amount: String(u.total_remaining_collect > 0 ? u.total_remaining_collect : u.total_due),
+                      }));
+                    }
                   }}
                   className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
                 >
                   <option value="">-- Chọn Chi đoàn --</option>
                   {units.map((u) => (
                     <option key={u.id} value={u.id}>
-                      {u.code} – {u.name}
+                      {u.code} – {u.name} ({u.member_count} ĐV)
                     </option>
                   ))}
                 </select>
               </div>
 
-              {collectMode === 'unit' ? (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold">
-                      Danh sách đoàn viên trong Chi đoàn ({modalUnitMembers.length})
-                    </span>
-                    {modalUnitMembers.some((m) => m.remaining_amount > 0) && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const unpaidIds = modalUnitMembers
-                            .filter((m) => m.remaining_amount > 0)
-                            .map((m) => m.member_id);
-                          setBatchSelectedIds((prev) =>
-                            prev.length === unpaidIds.length ? [] : unpaidIds,
-                          );
-                        }}
-                        className="text-[#005baa] dark:text-sky-400 font-semibold hover:underline cursor-pointer"
-                      >
-                        {batchSelectedIds.length === modalUnitMembers.filter((m) => m.remaining_amount > 0).length
-                          ? 'Bỏ chọn tất cả'
-                          : 'Chọn tất cả chưa đóng'}
-                      </button>
-                    )}
+              {(() => {
+                const u = (overview?.units ?? []).find((x) => String(x.unit_id) === collectUnitId);
+                if (!u) return null;
+                return (
+                  <div className="p-3 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 grid grid-cols-3 gap-2 text-center">
+                    <div>
+                      <div className="text-[11px] text-[var(--text-secondary)]">Tổng số ĐV</div>
+                      <div className="font-bold text-sm">{u.liable_members} ĐV</div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-[var(--text-secondary)]">Đã thu</div>
+                      <div className="font-bold text-sm text-emerald-700 dark:text-emerald-400">{formatVnd(u.total_collected)}</div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-[var(--text-secondary)]">Còn thiếu</div>
+                      <div className="font-bold text-sm text-amber-700 dark:text-amber-400">{formatVnd(u.total_remaining_collect)}</div>
+                    </div>
                   </div>
+                );
+              })()}
 
-                  {loadingModalMembers ? (
-                    <div className="p-4 text-center text-[var(--text-secondary)] rounded-lg bg-[var(--bg-subtle)]">
-                      Đang tải danh sách đoàn viên...
-                    </div>
-                  ) : modalUnitMembers.length === 0 ? (
-                    <div className="p-4 text-center text-[var(--text-secondary)] rounded-lg bg-[var(--bg-subtle)]">
-                      Chi đoàn này chưa có đoàn viên.
-                    </div>
-                  ) : (
-                    <div className="max-h-48 overflow-y-auto rounded-xl border border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)]">
-                      {modalUnitMembers.map((m) => {
-                        const isPaid = m.remaining_amount <= 0;
-                        const checked = batchSelectedIds.includes(m.member_id);
-                        return (
-                          <label
-                            key={m.member_id}
-                            className={`flex items-center justify-between gap-2 px-3 py-2 ${
-                              isPaid ? 'opacity-60 bg-[var(--bg-subtle)]/40' : 'hover:bg-[var(--bg-subtle)]/60 cursor-pointer'
-                            }`}
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <input
-                                type="checkbox"
-                                disabled={isPaid}
-                                checked={checked}
-                                onChange={(e) => {
-                                  setBatchSelectedIds((prev) =>
-                                    e.target.checked
-                                      ? [...prev, m.member_id]
-                                      : prev.filter((id) => id !== m.member_id),
-                                  );
-                                }}
-                              />
-                              <div className="truncate">
-                                <div className="font-semibold truncate">{m.full_name}</div>
-                                <div className="text-[11px] text-[var(--text-secondary)]">{m.position}</div>
-                              </div>
-                            </div>
-                            <div className="text-right shrink-0">
-                              {isPaid ? (
-                                <span className="text-emerald-700 dark:text-emerald-400 font-semibold">Đã đóng đủ</span>
-                              ) : (
-                                <span className="font-bold text-[#005baa] dark:text-sky-400">
-                                  {formatVnd(m.remaining_amount)}
-                                </span>
-                              )}
-                            </div>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  <div className="p-3 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 flex items-center justify-between">
-                    <span>
-                      Đã chọn <strong>{batchSelectedIds.length}</strong> đoàn viên
-                    </span>
-                    <span className="font-bold text-[#005baa] dark:text-sky-400 text-sm">
-                      Tổng thu:{' '}
-                      {formatVnd(
-                        modalUnitMembers
-                          .filter((m) => batchSelectedIds.includes(m.member_id))
-                          .reduce((s, m) => s + m.remaining_amount, 0),
-                      )}
-                    </span>
-                  </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-semibold block mb-1">Số lượng ĐV đóng</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={500}
+                    value={collectPaidCount}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCollectPaidCount(val);
+                      const n = Number(val);
+                      if (!Number.isNaN(n) && n > 0 && currentPeriod) {
+                        setCollectForm((prev) => ({ ...prev, amount: String(n * currentPeriod.member_period_fee) }));
+                      }
+                    }}
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
+                  />
                 </div>
-              ) : (
-                <>
-                  <div>
-                    <label className="font-semibold block mb-1">Đoàn viên trong Chi đoàn *</label>
-                    <select
-                      required
-                      value={collectForm.member_id}
-                      onChange={(e) => {
-                        const m = modalUnitMembers.find((x) => x.member_id === Number(e.target.value));
-                        setCollectForm({
-                          ...collectForm,
-                          member_id: e.target.value,
-                          amount: m && m.remaining_amount > 0 ? String(m.remaining_amount) : collectForm.amount,
-                        });
-                      }}
-                      className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
-                    >
-                      <option value="">
-                        {loadingModalMembers ? 'Đang tải...' : '-- Chọn đoàn viên --'}
-                      </option>
-                      {modalUnitMembers.map((m) => (
-                        <option key={m.member_id} value={m.member_id}>
-                          {m.full_name} ({m.position}) – Còn thiếu: {formatVnd(m.remaining_amount)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="font-semibold block mb-1">Số tiền thu (đ) *</label>
-                    <input
-                      type="number"
-                      min={1000}
-                      required
-                      value={collectForm.amount}
-                      onChange={(e) => setCollectForm({ ...collectForm, amount: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
-                    />
-                  </div>
-                </>
-              )}
+                <div>
+                  <label className="font-semibold block mb-1">Số tiền thu (đ) *</label>
+                  <input
+                    type="number"
+                    min={1000}
+                    required
+                    value={collectForm.amount}
+                    onChange={(e) => setCollectForm({ ...collectForm, amount: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
+                  />
+                </div>
+              </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="font-semibold block mb-1">Ngày thu *</label>
@@ -2666,7 +2561,7 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="font-semibold block mb-1">Người nộp</label>
+                  <label className="font-semibold block mb-1">Họ và tên người nộp</label>
                   <input
                     value={remitForm.payer_name}
                     onChange={(e) => setRemitForm({ ...remitForm, payer_name: e.target.value })}
@@ -2674,10 +2569,30 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                   />
                 </div>
                 <div>
-                  <label className="font-semibold block mb-1">Người tiếp nhận</label>
+                  <label className="font-semibold block mb-1">Người nhận (Đoàn xã)</label>
                   <input
                     value={remitForm.receiver_name}
                     onChange={(e) => setRemitForm({ ...remitForm, receiver_name: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-semibold block mb-1">Số CCCD người nộp</label>
+                  <input
+                    value={remitForm.payer_cccd}
+                    onChange={(e) => setRemitForm({ ...remitForm, payer_cccd: e.target.value })}
+                    placeholder="VD: 079200012345"
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold block mb-1">Cấp ngày</label>
+                  <input
+                    value={remitForm.payer_cccd_date}
+                    onChange={(e) => setRemitForm({ ...remitForm, payer_cccd_date: e.target.value })}
+                    placeholder="VD: 15/05/2021"
                     className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
                   />
                 </div>
@@ -2825,8 +2740,77 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
         )}
 
         {previewReceipt && (
-          <Modal title={`Xem trước Phiếu thu – ${previewReceipt.receipt_no}`} onClose={() => setPreviewReceipt(null)} wide>
+          <Modal title={`Giấy biên nhận (Biểu mẫu số 08) – ${previewReceipt.receipt_no}`} onClose={() => setPreviewReceipt(null)} wide>
             <div className="space-y-4">
+              {/* Chỉnh nhanh thông tin Biểu mẫu số 08 trước khi in / xuất PDF */}
+              <form onSubmit={handleSaveReceiptMeta} className="p-3.5 rounded-xl bg-[var(--bg-subtle)] space-y-2.5 text-xs">
+                <div className="font-bold text-[#005baa] dark:text-sky-400">Điền / cập nhật thông tin trên Giấy biên nhận (Biểu mẫu số 08)</div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="font-semibold block mb-1">Họ tên người nộp</label>
+                    <input
+                      value={receiptEditForm.payer_name}
+                      onChange={(e) => setReceiptEditForm({ ...receiptEditForm, payer_name: e.target.value })}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold block mb-1">Số CCCD</label>
+                    <input
+                      value={receiptEditForm.payer_cccd}
+                      onChange={(e) => setReceiptEditForm({ ...receiptEditForm, payer_cccd: e.target.value })}
+                      placeholder="Nhập số CCCD..."
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold block mb-1">Cấp ngày</label>
+                    <input
+                      value={receiptEditForm.payer_cccd_date}
+                      onChange={(e) => setReceiptEditForm({ ...receiptEditForm, payer_cccd_date: e.target.value })}
+                      placeholder="VD: 15/05/2021"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="font-semibold block mb-1">Người nhận</label>
+                    <input
+                      value={receiptEditForm.receiver_name}
+                      onChange={(e) => setReceiptEditForm({ ...receiptEditForm, receiver_name: e.target.value })}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold block mb-1">Ngày biên nhận</label>
+                    <input
+                      type="date"
+                      value={receiptEditForm.receipt_date}
+                      onChange={(e) => setReceiptEditForm({ ...receiptEditForm, receipt_date: e.target.value })}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold block mb-1">Nội dung nhận tiền</label>
+                    <input
+                      value={receiptEditForm.reason}
+                      onChange={(e) => setReceiptEditForm({ ...receiptEditForm, reason: e.target.value })}
+                      placeholder="VD: Trích nộp đoàn phí 6 tháng đầu năm 2026"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
+                    />
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700 cursor-pointer"
+                  >
+                    Lưu thông tin biên nhận
+                  </button>
+                </div>
+              </form>
+
               <div className="p-6 rounded-xl border border-slate-300 bg-white text-slate-900">
                 <PrintableReceiptContent receipt={previewReceipt} />
               </div>
@@ -2836,7 +2820,7 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[var(--border-color)] text-xs font-semibold"
                 >
                   <Download className="w-4 h-4 text-red-600" />
-                  Xuất PDF
+                  Xuất PDF (2 liên A4)
                 </a>
                 <button
                   type="button"
@@ -2844,7 +2828,7 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#005baa] text-white text-xs font-semibold cursor-pointer"
                 >
                   <Printer className="w-4 h-4" />
-                  In phiếu thu
+                  In giấy biên nhận
                 </button>
               </div>
             </div>
@@ -2913,56 +2897,81 @@ const InspectionBadge: React.FC<{ status: UnitFeeSummary['inspection_status'] }>
   return <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-semibold">Chờ kiểm tra</span>;
 };
 
-const PrintableReceiptContent: React.FC<{ receipt: FeeReceiptItem }> = ({ receipt }) => {
+const ReceiptCopyForm08: React.FC<{ receipt: FeeReceiptItem }> = ({ receipt }) => {
   const [yyyy, mm, dd] = (receipt.receipt_date || '').split('-');
-  const dateText = dd && mm && yyyy ? `Ngày ${dd} tháng ${mm} năm ${yyyy}` : receipt.receipt_date;
+  const dateText = dd && mm && yyyy ? `Ngày ${dd} tháng ${Number(mm)} năm ${yyyy}` : receipt.receipt_date;
   return (
-    <div className="space-y-4 text-sm leading-relaxed">
+    <div className="space-y-3 text-sm leading-relaxed text-slate-900">
       <div className="flex items-start justify-between text-xs">
-        <div>
-          <div className="font-bold text-[#005baa]">ĐOÀN TNCS HỒ CHÍ MINH XÃ TÂN NHỰT</div>
-          <div>Ban Chấp hành Đoàn xã Tân Nhựt</div>
-        </div>
+        <div className="font-bold uppercase tracking-tight">ĐOÀN XÃ TÂN NHỰT, TPHCM</div>
         <div className="text-right">
-          <div className="font-semibold">Mẫu phiếu thu Đoàn phí (C40-BB)</div>
-          <div className="font-bold">Số: {receipt.receipt_no}</div>
-        </div>
-      </div>
-
-      <div className="text-center py-2">
-        <div className="text-xl font-extrabold tracking-wide">PHIẾU THU ĐOÀN PHÍ</div>
-        <div className="text-xs italic text-slate-600">{dateText}</div>
-      </div>
-
-      <div className="space-y-1.5">
-        <div>
-          Họ và tên người nộp tiền: <strong>{receipt.payer_name}</strong>
-        </div>
-        <div>
-          Đơn vị / Chi đoàn: <strong>{receipt.payer_address}</strong>
-        </div>
-        <div>
-          Lý do nộp: <strong>{receipt.reason}</strong>
-        </div>
-        <div>
-          Số tiền: <strong className="text-[#005baa] text-base">{formatVnd(receipt.amount)}</strong>
-        </div>
-        <div>
-          Viết bằng chữ: <strong className="italic">{receipt.amount_in_words}</strong>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-4 gap-3 pt-6 pb-10 text-center text-xs">
-        {['Bí thư Đoàn xã', 'Cán bộ phụ trách', 'Người nộp tiền', 'Người lập phiếu'].map((role) => (
-          <div key={role}>
-            <div className="font-bold">{role}</div>
-            <div className="italic text-[11px] text-slate-500">(Ký, họ tên)</div>
+          <div className="font-bold">Biểu mẫu số 08</div>
+          <div>
+            Số biên nhận: <strong>{receipt.receipt_no}</strong>
           </div>
-        ))}
+        </div>
+      </div>
+
+      <div className="text-center py-1">
+        <div className="text-lg font-extrabold tracking-wide uppercase">GIẤY BIÊN NHẬN</div>
+        <div className="text-xs italic text-slate-700">{dateText}</div>
+      </div>
+
+      <div className="space-y-1 text-[13px]">
+        <div>
+          Họ và tên người nộp: <strong>{receipt.payer_name || '........................................'}</strong>
+        </div>
+        <div>
+          Địa chỉ: <strong>{receipt.payer_address}, Đoàn xã Tân Nhựt.</strong>
+        </div>
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            Số CCCD: <strong>{receipt.payer_cccd || '............................'}</strong>
+          </div>
+          <div>
+            Cấp ngày: <strong>{receipt.payer_cccd_date || '....................'}</strong>
+          </div>
+        </div>
+        <div>
+          Nội dung nhận tiền: <strong>{receipt.reason}</strong>
+        </div>
+        <div>
+          Số tiền (bằng số): <strong className="text-[#005baa] text-sm">{formatVnd(receipt.amount)}</strong>
+        </div>
+        <div>
+          Số tiền (bằng chữ): <strong className="italic">{receipt.amount_in_words}</strong>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-3 gap-3 pt-4 pb-2 text-center text-xs">
+        <div className="flex flex-col justify-between min-h-[86px]">
+          <div className="font-bold">Người nộp</div>
+          <div className="font-bold pt-12">{receipt.payer_name || ''}</div>
+        </div>
+        <div className="flex flex-col justify-between min-h-[86px]">
+          <div className="font-bold leading-snug">
+            Xác nhận của
+            <br />
+            Thường trực Đoàn xã Tân Nhựt
+          </div>
+          <div className="pt-12" />
+        </div>
+        <div className="flex flex-col justify-between min-h-[86px]">
+          <div className="font-bold">Người Nhận</div>
+          <div className="font-bold pt-12">{receipt.receiver_name || ''}</div>
+        </div>
       </div>
     </div>
   );
 };
+
+const PrintableReceiptContent: React.FC<{ receipt: FeeReceiptItem }> = ({ receipt }) => (
+  <div className="space-y-5">
+    <ReceiptCopyForm08 receipt={receipt} />
+    <div className="border-t-2 border-dashed border-slate-400 my-2" />
+    <ReceiptCopyForm08 receipt={receipt} />
+  </div>
+);
 
 const Modal: React.FC<{ title: string; onClose: () => void; wide?: boolean; children: React.ReactNode }> = ({
   title,

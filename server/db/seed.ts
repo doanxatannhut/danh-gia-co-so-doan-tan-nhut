@@ -101,17 +101,11 @@ export async function seedIfEmpty(db: DbClient): Promise<void> {
   }
 
   // Ensure every active Cơ sở Đoàn has a direct login account (username = lower(code), password = Bcda@1234)
-  // and at least 5 youth union members (đoàn viên) if none exist yet
-  const SURNAMES = ['Nguyễn', 'Trần', 'Lê', 'Phạm', 'Huỳnh', 'Phan', 'Võ', 'Đặng', 'Bùi', 'Đỗ', 'Hồ', 'Ngô', 'Dương', 'Lý'];
-  const MIDDLE_NAMES = ['Văn', 'Thị', 'Minh', 'Hoàng', 'Thanh', 'Ngọc', 'Quốc', 'Gia', 'Bảo', 'Thu', 'Anh', 'Khánh'];
-  const GIVEN_NAMES = ['An', 'Bình', 'Châu', 'Dũng', 'Hân', 'Huy', 'Khang', 'Linh', 'Long', 'My', 'Nam', 'Ngân', 'Phúc', 'Quân', 'Thảo', 'Trang', 'Tuấn', 'Vy', 'Yến', 'Khoa'];
-  const POSITIONS = ['Bí thư Chi đoàn', 'Phó Bí thư Chi đoàn', 'Ủy viên BCH', 'Đoàn viên', 'Đoàn viên'];
-
+  // and 5 numbered youth union member slots (chỉ theo số lượng, không cần tên) if none exist yet
   const allUnits = await db.query<{ id: number; code: string; name: string }>(
     `SELECT id, code, name FROM units WHERE active = TRUE ORDER BY id ASC`,
   );
-  for (let uIdx = 0; uIdx < allUnits.rows.length; uIdx++) {
-    const unit = allUnits.rows[uIdx];
+  for (const unit of allUnits.rows) {
     await db.query(
       `INSERT INTO users (username, password_hash, full_name, role, unit_id, title, active)
        VALUES ($1, $2, $3, 'unit', $4, 'Tài khoản Cơ sở Đoàn', TRUE)
@@ -124,18 +118,13 @@ export async function seedIfEmpty(db: DbClient): Promise<void> {
       [unit.id],
     );
     if (Number(mCntRes.rows[0]?.cnt ?? 0) === 0) {
-      for (let i = 0; i < 5; i++) {
-        const seedIdx = uIdx * 5 + i;
-        const fullName = `${SURNAMES[seedIdx % SURNAMES.length]} ${MIDDLE_NAMES[(seedIdx * 3 + i) % MIDDLE_NAMES.length]} ${GIVEN_NAMES[(seedIdx * 7 + i * 2) % GIVEN_NAMES.length]}`;
-        const memberCode = `DV-${unit.code}-${String(i + 1).padStart(2, '0')}`;
-        const dobYear = 1998 + ((seedIdx + i) % 10);
-        const dobMonth = String(((seedIdx + i) % 12) + 1).padStart(2, '0');
-        const dobDay = String(((seedIdx * 3 + i) % 27) + 1).padStart(2, '0');
-        const dob = `${dobYear}-${dobMonth}-${dobDay}`;
+      for (let i = 1; i <= 5; i++) {
+        const num = String(i).padStart(2, '0');
+        const memberCode = `DV-${unit.code}-${num}`;
         await db.query(
           `INSERT INTO youth_members (unit_id, member_code, full_name, dob, phone, join_date, position, fee_exempt, active)
-           VALUES ($1, $2, $3, $4, '', '2024-03-26', $5, FALSE, TRUE)`,
-          [unit.id, memberCode, fullName, dob, POSITIONS[i]],
+           VALUES ($1, $2, $3, '', '', '', 'Đoàn viên', FALSE, TRUE)`,
+          [unit.id, memberCode, `Đoàn viên ${num}`],
         );
       }
       await db.query(`UPDATE units SET member_count = 5 WHERE id = $1`, [unit.id]);

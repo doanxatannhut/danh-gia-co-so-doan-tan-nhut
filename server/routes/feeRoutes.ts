@@ -285,6 +285,61 @@ feeRouter.get('/units', requireAuth, async (req, res) => {
   }
 });
 
+// Update total member count of a Chi đoàn directly (no individual names required)
+feeRouter.patch('/units/:unitId/member-count', requireAuth, requireRoles('admin', 'reviewer'), async (req, res) => {
+  try {
+    const unitId = Number(req.params.unitId);
+    const targetCount = Math.max(0, Math.min(500, Math.floor(Number(req.body?.member_count))));
+    if (!unitId || Number.isNaN(targetCount)) {
+      res.status(400).json({ error: 'Số lượng đoàn viên không hợp lệ (0–500).' });
+      return;
+    }
+    const db = await getDb();
+    const uRes = await db.query<{ id: number; code: string; name: string }>('SELECT id, code, name FROM units WHERE id = $1', [unitId]);
+    const unit = uRes.rows[0];
+    if (!unit) {
+      res.status(404).json({ error: 'Không tìm thấy Cơ sở Đoàn.' });
+      return;
+    }
+
+    const curRes = await db.query<{ id: number }>(
+      'SELECT id FROM youth_members WHERE unit_id = $1 AND active = TRUE ORDER BY id ASC',
+      [unitId],
+    );
+    const curCount = curRes.rows.length;
+
+    if (targetCount > curCount) {
+      for (let i = curCount + 1; i <= targetCount; i++) {
+        const num = String(i).padStart(2, '0');
+        await db.query(
+          `INSERT INTO youth_members (unit_id, member_code, full_name, dob, phone, join_date, position, fee_exempt, active)
+           VALUES ($1, $2, $3, '', '', '', 'Đoàn viên', FALSE, TRUE)`,
+          [unitId, `DV-${unit.code}-${num}`, `Đoàn viên ${num}`],
+        );
+      }
+    } else if (targetCount < curCount) {
+      const toRemove = curRes.rows.slice(targetCount).map((r) => r.id);
+      if (toRemove.length > 0) {
+        await db.query('UPDATE youth_members SET active = FALSE, updated_at = NOW() WHERE id = ANY($1::int[])', [toRemove]);
+      }
+    }
+
+    await db.query('UPDATE units SET member_count = $1 WHERE id = $2', [targetCount, unitId]);
+    await writeAuditLog({
+      user: req.user!,
+      action: 'UPDATE_UNIT_MEMBER_COUNT',
+      entityType: 'unit',
+      entityId: String(unitId),
+      summary: `Cập nhật số lượng đoàn viên ${unit.name}: ${curCount} → ${targetCount} đoàn viên`,
+    });
+
+    res.json({ ok: true, unit_id: unitId, member_count: targetCount });
+  } catch (err) {
+    console.error('Update unit member count error:', err);
+    res.status(500).json({ error: 'Không thể cập nhật số lượng đoàn viên.' });
+  }
+});
+
 feeRouter.get('/members', requireAuth, async (req, res) => {
   try {
     const scope = resolveScopedUnitId(req, res, req.query.unitId);
@@ -848,6 +903,106 @@ feeRouter.get('/collections', requireAuth, async (req, res) => {
   }
 });
 
+// Record fee collection by Chi đoàn count/amount (no member names required!)
+feeRouter.post('/collections/by-unit', requireAuth, requireRoles('admin', 'reviewer'), async (req, res) => {
+  try {
+    const periodId = Number(req.body?.period_id);
+    const unitId = Number(req.body?.unit_id);
+    const amountInput = Number(req.body?.amount);
+    const paidCountInput = Number(req.body?.paid_member_count);
+    const collectedDate = String(req.body?.collected_date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const collectorName = String(req.body?.collector_name || req.user!.full_name).trim();
+    const paymentMethod = req.body?.payment_method === 'transfer' ? 'transfer' : 'cash';
+    const note = String(req.body?.note ?? '').trim();
+
+    if (!periodId || !unitId) {
+      res.status(400).json({ error: 'Vui lòng chọn kỳ thu và Chi đoàn.' });
+      return;
+    }
+
+    const db = await getDb();
+    const pRes = await db.query<PeriodRow>('SELECT * FROM fee_periods WHERE id = $1', [periodId]);
+    const period = pRes.rows[0];
+    if (!period) {
+      res.status(404).json({ error: 'Không tìm thấy kỳ thu.' });
+      return;
+    }
+    const memberFee = Number(period.monthly_fee_amount) * Number(period.months_count);
+
+    const membersRes = await db.query<{ id: number }>(
+      'SELECT id FROM youth_members WHERE unit_id = $1 AND active = TRUE AND fee_exempt = FALSE ORDER BY id ASC',
+      [unitId],
+    );
+    if (membersRes.rows.length === 0) {
+      res.status(400).json({ error: 'Chi đoàn này hiện có 0 đoàn viên. Hãy cập nhật số lượng đoàn viên trước.' });
+      return;
+    }
+
+    const paidRes = await db.query<{ member_id: number; paid: string }>(
+      `SELECT member_id, COALESCE(SUM(amount), 0)::text AS paid
+       FROM fee_collections WHERE period_id = $1 AND unit_id = $2 AND status = 'confirmed'
+       GROUP BY member_id`,
+      [periodId, unitId],
+    );
+    const paidMap = new Map(paidRes.rows.map((r) => [r.member_id, Number(r.paid)]));
+
+    let remainingToDistribute = !Number.isNaN(amountInput) && amountInput > 0
+      ? amountInput
+      : !Number.isNaN(paidCountInput) && paidCountInput > 0
+        ? paidCountInput * memberFee
+        : 0;
+
+    if (remainingToDistribute <= 0) {
+      res.status(400).json({ error: 'Vui lòng nhập số lượng đoàn viên đóng hoặc số tiền thu hợp lệ (> 0).' });
+      return;
+    }
+
+    const created: Record<string, unknown>[] = [];
+    // Distribute across unpaid member slots first
+    for (const m of membersRes.rows) {
+      if (remainingToDistribute <= 0) break;
+      const already = paidMap.get(m.id) ?? 0;
+      const need = Math.max(0, memberFee - already);
+      if (need <= 0) continue;
+      const pay = Math.min(need, remainingToDistribute);
+      const txCode = `THU-${collectedDate.slice(0, 4)}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+      const ins = await db.query(
+        `INSERT INTO fee_collections
+          (tx_code, period_id, unit_id, member_id, amount, collected_date, collector_name, payment_method, status, note, created_by, confirmed_by, confirmed_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'confirmed', $9, $10, $10, NOW()) RETURNING *`,
+        [txCode, periodId, unitId, m.id, pay, collectedDate, collectorName, paymentMethod, note, req.user!.id],
+      );
+      created.push(ins.rows[0]);
+      remainingToDistribute -= pay;
+    }
+
+    // If excess amount remains (e.g. unit paid extra), attach to first member slot
+    if (remainingToDistribute > 0) {
+      const txCode = `THU-${collectedDate.slice(0, 4)}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+      const ins = await db.query(
+        `INSERT INTO fee_collections
+          (tx_code, period_id, unit_id, member_id, amount, collected_date, collector_name, payment_method, status, note, created_by, confirmed_by, confirmed_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'confirmed', $9, $10, $10, NOW()) RETURNING *`,
+        [txCode, periodId, unitId, membersRes.rows[0].id, remainingToDistribute, collectedDate, collectorName, paymentMethod, note, req.user!.id],
+      );
+      created.push(ins.rows[0]);
+    }
+
+    await writeAuditLog({
+      user: req.user!,
+      action: 'RECORD_UNIT_FEE_COLLECTION',
+      entityType: 'fee_collection',
+      entityId: `${periodId}-${unitId}`,
+      summary: `Ghi nhận thu Đoàn phí theo Chi đoàn #${unitId}: ${created.length} lượt đóng`,
+    });
+
+    res.status(201).json({ ok: true, count: created.length, transactions: created });
+  } catch (err) {
+    console.error('Record unit collection error:', err);
+    res.status(500).json({ error: 'Không thể ghi nhận thu Đoàn phí theo Chi đoàn.' });
+  }
+});
+
 // Record single or batch fee collections (Admin & Cán bộ Đoàn xã ONLY)
 feeRouter.post('/collections', requireAuth, requireRoles('admin', 'reviewer'), async (req, res) => {
   try {
@@ -1125,6 +1280,8 @@ feeRouter.post('/remittances', requireAuth, requireRoles('admin', 'reviewer'), a
     const remittedDate = String(req.body?.remitted_date || new Date().toISOString().slice(0, 10)).slice(0, 10);
     const paymentMethod = req.body?.payment_method === 'transfer' ? 'transfer' : 'cash';
     const payerName = String(req.body?.payer_name ?? '').trim();
+    const payerCccd = String(req.body?.payer_cccd ?? '').trim();
+    const payerCccdDate = String(req.body?.payer_cccd_date ?? '').trim();
     const receiverName = String(req.body?.receiver_name || req.user!.full_name).trim();
     const status = req.body?.status === 'confirmed' ? 'confirmed' : 'pending_confirm';
     const note = String(req.body?.note ?? '').trim();
@@ -1138,8 +1295,8 @@ feeRouter.post('/remittances', requireAuth, requireRoles('admin', 'reviewer'), a
     const db = await getDb();
     const inserted = await db.query(
       `INSERT INTO fee_remittances
-        (tx_code, period_id, unit_id, amount, remitted_date, payment_method, payer_name, receiver_name, status, note, created_by, confirmed_by, confirmed_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *`,
+        (tx_code, period_id, unit_id, amount, remitted_date, payment_method, payer_name, payer_cccd, payer_cccd_date, receiver_name, status, note, created_by, confirmed_by, confirmed_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING *`,
       [
         txCode,
         periodId,
@@ -1148,6 +1305,8 @@ feeRouter.post('/remittances', requireAuth, requireRoles('admin', 'reviewer'), a
         remittedDate,
         paymentMethod,
         payerName,
+        payerCccd,
+        payerCccdDate,
         receiverName,
         status,
         note,
@@ -1362,9 +1521,12 @@ feeRouter.post('/receipts', requireAuth, requireRoles('admin', 'reviewer'), asyn
 
     let periodId = 0;
     let unitId = 0;
-    let payerName = '';
+    let payerName = String(req.body?.payer_name ?? '').trim();
     let payerAddress = '';
-    let reason = '';
+    let payerCccd = String(req.body?.payer_cccd ?? '').trim();
+    let payerCccdDate = String(req.body?.payer_cccd_date ?? '').trim();
+    let receiverName = String(req.body?.receiver_name || req.user!.full_name).trim();
+    let reason = String(req.body?.reason ?? '').trim();
     let amount = 0;
     let receiptDate = new Date().toISOString().slice(0, 10);
 
@@ -1374,12 +1536,13 @@ feeRouter.post('/receipts', requireAuth, requireRoles('admin', 'reviewer'), asyn
         unit_id: number;
         amount: string;
         collected_date: string;
+        collector_name: string;
         status: string;
         member_name: string;
         unit_name: string;
         period_name: string;
       }>(
-        `SELECT c.period_id, c.unit_id, c.amount::text, c.collected_date, c.status,
+        `SELECT c.period_id, c.unit_id, c.amount::text, c.collected_date, c.collector_name, c.status,
                 m.full_name AS member_name, u.name AS unit_name, p.name AS period_name
          FROM fee_collections c
          JOIN youth_members m ON m.id = c.member_id
@@ -1394,14 +1557,15 @@ feeRouter.post('/receipts', requireAuth, requireRoles('admin', 'reviewer'), asyn
         return;
       }
       if (c.status !== 'confirmed') {
-        res.status(409).json({ error: 'Chỉ được tạo phiếu thu chính thức cho giao dịch đã được xác nhận thu tiền.' });
+        res.status(409).json({ error: 'Chỉ được tạo biên nhận chính thức cho giao dịch đã được xác nhận thu tiền.' });
         return;
       }
       periodId = c.period_id;
       unitId = c.unit_id;
-      payerName = c.member_name;
+      if (!payerName) payerName = `Đại diện ${c.unit_name}`;
       payerAddress = c.unit_name;
-      reason = `Thu Đoàn phí – ${c.period_name}`;
+      if (!receiverName) receiverName = c.collector_name || req.user!.full_name;
+      if (!reason) reason = `Trích nộp đoàn phí – ${c.period_name}`;
       amount = Number(c.amount);
       receiptDate = c.collected_date;
     } else {
@@ -1412,10 +1576,14 @@ feeRouter.post('/receipts', requireAuth, requireRoles('admin', 'reviewer'), asyn
         remitted_date: string;
         status: string;
         payer_name: string;
+        payer_cccd: string;
+        payer_cccd_date: string;
+        receiver_name: string;
         unit_name: string;
         period_name: string;
       }>(
-        `SELECT r.period_id, r.unit_id, r.amount::text, r.remitted_date, r.status, r.payer_name,
+        `SELECT r.period_id, r.unit_id, r.amount::text, r.remitted_date, r.status,
+                r.payer_name, r.payer_cccd, r.payer_cccd_date, r.receiver_name,
                 u.name AS unit_name, p.name AS period_name
          FROM fee_remittances r
          JOIN units u ON u.id = r.unit_id
@@ -1429,14 +1597,17 @@ feeRouter.post('/receipts', requireAuth, requireRoles('admin', 'reviewer'), asyn
         return;
       }
       if (r.status !== 'confirmed') {
-        res.status(409).json({ error: 'Chỉ được tạo phiếu thu chính thức cho giao dịch nộp đã được Đoàn xã xác nhận.' });
+        res.status(409).json({ error: 'Chỉ được tạo biên nhận chính thức cho giao dịch nộp đã được Đoàn xã xác nhận.' });
         return;
       }
       periodId = r.period_id;
       unitId = r.unit_id;
-      payerName = r.payer_name || `Đại diện ${r.unit_name}`;
+      if (!payerName) payerName = r.payer_name || `Đại diện ${r.unit_name}`;
       payerAddress = r.unit_name;
-      reason = `Nộp Đoàn phí về Đoàn xã – ${r.period_name}`;
+      if (!payerCccd) payerCccd = r.payer_cccd || '';
+      if (!payerCccdDate) payerCccdDate = r.payer_cccd_date || '';
+      if (!receiverName) receiverName = r.receiver_name || req.user!.full_name;
+      if (!reason) reason = `Trích nộp đoàn phí – ${r.period_name}`;
       amount = Number(r.amount);
       receiptDate = r.remitted_date;
     }
@@ -1448,9 +1619,9 @@ feeRouter.post('/receipts', requireAuth, requireRoles('admin', 'reviewer'), asyn
 
     const inserted = await db.query(
       `INSERT INTO fee_receipts
-        (receipt_no, source_type, source_id, period_id, unit_id, payer_name, payer_address, reason, amount, amount_in_words, receipt_date, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *`,
-      [receiptNo, sourceType, sourceId, periodId, unitId, payerName, payerAddress, reason, amount, amountInWords, receiptDate, req.user!.id],
+        (receipt_no, source_type, source_id, period_id, unit_id, payer_name, payer_address, payer_cccd, payer_cccd_date, receiver_name, reason, amount, amount_in_words, receipt_date, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING *`,
+      [receiptNo, sourceType, sourceId, periodId, unitId, payerName, payerAddress, payerCccd, payerCccdDate, receiverName, reason, amount, amountInWords, receiptDate, req.user!.id],
     );
 
     await writeAuditLog({
@@ -1458,13 +1629,44 @@ feeRouter.post('/receipts', requireAuth, requireRoles('admin', 'reviewer'), asyn
       action: 'ISSUE_FEE_RECEIPT',
       entityType: 'fee_receipt',
       entityId: String(inserted.rows[0].id),
-      summary: `Phát hành phiếu thu ${receiptNo} (${formatVnd(amount)}) – ${payerName}`,
+      summary: `Phát hành giấy biên nhận ${receiptNo} (${formatVnd(amount)}) – ${payerName}`,
     });
 
     res.status(201).json({ receipt: { ...inserted.rows[0], amount: Number(inserted.rows[0].amount) } });
   } catch (err) {
     console.error('Create receipt error:', err);
-    res.status(500).json({ error: 'Không thể tạo phiếu thu chính thức.' });
+    res.status(500).json({ error: 'Không thể tạo giấy biên nhận chính thức.' });
+  }
+});
+
+// Update Form 08 metadata (Người nộp, CCCD, Ngày cấp, Người nhận, Nội dung) on a receipt
+feeRouter.patch('/receipts/:id', requireAuth, requireRoles('admin', 'reviewer'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const db = await getDb();
+    const curRes = await db.query('SELECT * FROM fee_receipts WHERE id = $1', [id]);
+    const cur = curRes.rows[0] as Record<string, string> | undefined;
+    if (!cur) {
+      res.status(404).json({ error: 'Không tìm thấy giấy biên nhận.' });
+      return;
+    }
+    const payerName = req.body?.payer_name !== undefined ? String(req.body.payer_name).trim() : cur.payer_name;
+    const payerCccd = req.body?.payer_cccd !== undefined ? String(req.body.payer_cccd).trim() : cur.payer_cccd;
+    const payerCccdDate = req.body?.payer_cccd_date !== undefined ? String(req.body.payer_cccd_date).trim() : cur.payer_cccd_date;
+    const receiverName = req.body?.receiver_name !== undefined ? String(req.body.receiver_name).trim() : cur.receiver_name;
+    const reason = req.body?.reason !== undefined ? String(req.body.reason).trim() : cur.reason;
+    const receiptDate = req.body?.receipt_date !== undefined ? String(req.body.receipt_date).slice(0, 10) : cur.receipt_date;
+
+    const updated = await db.query(
+      `UPDATE fee_receipts
+       SET payer_name = $1, payer_cccd = $2, payer_cccd_date = $3, receiver_name = $4, reason = $5, receipt_date = $6
+       WHERE id = $7 RETURNING *`,
+      [payerName, payerCccd, payerCccdDate, receiverName, reason, receiptDate, id],
+    );
+    res.json({ receipt: { ...updated.rows[0], amount: Number(updated.rows[0].amount) } });
+  } catch (err) {
+    console.error('Update receipt error:', err);
+    res.status(500).json({ error: 'Không thể cập nhật thông tin giấy biên nhận.' });
   }
 });
 
@@ -1514,6 +1716,9 @@ feeRouter.get('/receipts/pdf', requireAuth, requireRoles('admin', 'reviewer'), a
       receipt_no: string;
       payer_name: string;
       payer_address: string;
+      payer_cccd: string;
+      payer_cccd_date: string;
+      receiver_name: string;
       reason: string;
       amount: string;
       amount_in_words: string;
@@ -1521,7 +1726,7 @@ feeRouter.get('/receipts/pdf', requireAuth, requireRoles('admin', 'reviewer'), a
     }>('SELECT * FROM fee_receipts WHERE id = ANY($1::int[]) ORDER BY id ASC', [ids]);
 
     if (rRes.rows.length === 0) {
-      res.status(404).json({ error: 'Không tìm thấy phiếu thu.' });
+      res.status(404).json({ error: 'Không tìm thấy giấy biên nhận.' });
       return;
     }
 
@@ -1531,8 +1736,9 @@ feeRouter.get('/receipts/pdf', requireAuth, requireRoles('admin', 'reviewer'), a
       [req.user!.id, ids],
     );
 
-    const doc = new PDFDocument({ size: 'A5', layout: 'landscape', margin: 32 });
-    const filename = rRes.rows.length === 1 ? `Phieu-thu-${rRes.rows[0].receipt_no}.pdf` : `Phieu-thu-hang-loat-${Date.now()}.pdf`;
+    // Biểu mẫu số 08 — GIẤY BIÊN NHẬN (2 liên trên 1 trang A4 dọc)
+    const doc = new PDFDocument({ size: 'A4', layout: 'portrait', margin: 36 });
+    const filename = rRes.rows.length === 1 ? `Giay-bien-nhan-${rRes.rows[0].receipt_no}.pdf` : `Giay-bien-nhan-hang-loat-${Date.now()}.pdf`;
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
     doc.pipe(res);
@@ -1544,40 +1750,50 @@ feeRouter.get('/receipts/pdf', requireAuth, requireRoles('admin', 'reviewer'), a
     const fReg = regFont ? 'VN-Reg' : 'Helvetica';
     const fBold = boldFont ? 'VN-Bold' : 'Helvetica-Bold';
 
+    const drawCopy = (rc: (typeof rRes.rows)[number], topY: number) => {
+      const [yyyy, mm, dd] = (rc.receipt_date || '').split('-');
+      const dateStr = dd && mm && yyyy ? `Ngày ${dd} tháng ${Number(mm)} năm ${yyyy}` : rc.receipt_date;
+      const left = 42;
+      const pageW = 511;
+
+      doc.font(fBold).fontSize(10.5).fillColor('#0f172a').text('ĐOÀN XÃ TÂN NHỰT, TPHCM', left, topY);
+      doc.font(fBold).fontSize(9.5).text('Biểu mẫu số 08', left + 290, topY, { width: 221, align: 'right' });
+      doc.font(fReg).fontSize(9.5).text(`Số biên nhận: ${rc.receipt_no}`, left + 290, topY + 14, { width: 221, align: 'right' });
+
+      doc.font(fBold).fontSize(15).fillColor('#0f172a').text('GIẤY BIÊN NHẬN', left, topY + 34, { width: pageW, align: 'center' });
+      doc.font(fReg).fontSize(10).fillColor('#334155').text(dateStr, left, topY + 54, { width: pageW, align: 'center' });
+
+      let y = topY + 78;
+      doc.font(fReg).fontSize(10.5).fillColor('#0f172a');
+      doc.text('Họ và tên người nộp: ', left, y, { continued: true }).font(fBold).text(rc.payer_name || '........................................');
+      y += 20;
+      doc.font(fReg).text('Địa chỉ: ', left, y, { continued: true }).font(fBold).text(`${rc.payer_address}, Đoàn xã Tân Nhựt.`);
+      y += 20;
+      doc.font(fReg).text(`Số CCCD: ${rc.payer_cccd || '................................'}`, left, y);
+      doc.font(fReg).text(`Cấp ngày: ${rc.payer_cccd_date || '....................'}`, left + 270, y);
+      y += 20;
+      doc.font(fReg).text('Nội dung nhận tiền: ', left, y, { continued: true }).font(fBold).text(rc.reason, { width: pageW - 105 });
+      y += 24;
+      doc.font(fReg).text('Số tiền (bằng số): ', left, y, { continued: true }).font(fBold).fillColor('#005baa').text(formatVnd(Number(rc.amount)));
+      y += 20;
+      doc.font(fReg).fillColor('#0f172a').text('Số tiền (bằng chữ): ', left, y, { continued: true }).font(fBold).text(rc.amount_in_words, { width: pageW - 105 });
+
+      const sigY = topY + 236;
+      const colW = 170;
+      doc.font(fBold).fontSize(9.5).fillColor('#0f172a').text('Người nộp', left, sigY, { width: colW, align: 'center' });
+      doc.font(fBold).fontSize(9.5).text('Xác nhận của\nThường trực Đoàn xã Tân Nhựt', left + colW, sigY, { width: colW, align: 'center' });
+      doc.font(fBold).fontSize(9.5).text('Người Nhận', left + colW * 2, sigY, { width: colW, align: 'center' });
+
+      doc.font(fBold).fontSize(9.5).fillColor('#0f172a').text(rc.payer_name || '', left, sigY + 76, { width: colW, align: 'center' });
+      doc.font(fBold).fontSize(9.5).text(rc.receiver_name || '', left + colW * 2, sigY + 76, { width: colW, align: 'center' });
+    };
+
     rRes.rows.forEach((rc, idx) => {
       if (idx > 0) doc.addPage();
-      const [yyyy, mm, dd] = (rc.receipt_date || '').split('-');
-      const dateStr = dd && mm && yyyy ? `Ngày ${dd} tháng ${mm} năm ${yyyy}` : rc.receipt_date;
-
-      doc.font(fBold).fontSize(10).fillColor('#005baa').text('ĐOÀN TNCS HỒ CHÍ MINH XÃ TÂN NHỰT', 32, 28);
-      doc.font(fReg).fontSize(8.5).fillColor('#334155').text('Mẫu phiếu thu Đoàn phí (C40-BB)', 380, 28, { width: 185, align: 'right' });
-      doc.font(fBold).fontSize(9).fillColor('#0f172a').text(`Số: ${rc.receipt_no}`, 380, 42, { width: 185, align: 'right' });
-
-      doc.moveDown(1.2);
-      doc.font(fBold).fontSize(16).fillColor('#0f172a').text('PHIẾU THU ĐOÀN PHÍ', { align: 'center' });
-      doc.font(fReg).fontSize(9.5).fillColor('#475569').text(dateStr, { align: 'center' });
-      doc.moveDown(1);
-
-      const left = 40;
-      const w = 515;
-      doc.font(fReg).fontSize(10.5).fillColor('#0f172a');
-      doc.text(`Họ và tên người nộp tiền: `, left, doc.y, { continued: true }).font(fBold).text(rc.payer_name);
-      doc.moveDown(0.35);
-      doc.font(fReg).text(`Đơn vị / Chi đoàn: `, left, doc.y, { continued: true }).font(fBold).text(rc.payer_address);
-      doc.moveDown(0.35);
-      doc.font(fReg).text(`Lý do nộp: `, left, doc.y, { continued: true }).font(fBold).text(rc.reason);
-      doc.moveDown(0.35);
-      doc.font(fReg).text(`Số tiền: `, left, doc.y, { continued: true }).font(fBold).fillColor('#005baa').text(formatVnd(Number(rc.amount)));
-      doc.moveDown(0.35);
-      doc.font(fReg).fillColor('#0f172a').text(`Viết bằng chữ: `, left, doc.y, { continued: true }).font(fBold).text(rc.amount_in_words, { width: w - 85 });
-
-      const sigY = 278;
-      const cols = ['Bí thư Đoàn xã', 'Cán bộ phụ trách', 'Người nộp tiền', 'Người lập phiếu'];
-      cols.forEach((label, ci) => {
-        const cx = 36 + ci * 134;
-        doc.font(fBold).fontSize(9).fillColor('#0f172a').text(label, cx, sigY, { width: 124, align: 'center' });
-        doc.font(fReg).fontSize(8).fillColor('#64748b').text('(Ký, họ tên)', cx, sigY + 13, { width: 124, align: 'center' });
-      });
+      drawCopy(rc, 38);
+      // Dashed cut line between Liên 1 and Liên 2
+      doc.save().moveTo(36, 420).lineTo(559, 420).dash(5, { space: 4 }).strokeColor('#94a3b8').stroke().restore();
+      drawCopy(rc, 444);
     });
 
     doc.end();

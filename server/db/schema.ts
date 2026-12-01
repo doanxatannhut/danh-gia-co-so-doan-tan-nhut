@@ -363,6 +363,12 @@ export async function initSchema(db: DbClient): Promise<void> {
       UNIQUE (period_id, unit_id)
     );
 
+    ALTER TABLE fee_remittances ADD COLUMN IF NOT EXISTS payer_cccd TEXT NOT NULL DEFAULT '';
+    ALTER TABLE fee_remittances ADD COLUMN IF NOT EXISTS payer_cccd_date TEXT NOT NULL DEFAULT '';
+    ALTER TABLE fee_receipts ADD COLUMN IF NOT EXISTS payer_cccd TEXT NOT NULL DEFAULT '';
+    ALTER TABLE fee_receipts ADD COLUMN IF NOT EXISTS payer_cccd_date TEXT NOT NULL DEFAULT '';
+    ALTER TABLE fee_receipts ADD COLUMN IF NOT EXISTS receiver_name TEXT NOT NULL DEFAULT '';
+
     CREATE INDEX IF NOT EXISTS idx_youth_members_unit ON youth_members(unit_id);
     CREATE INDEX IF NOT EXISTS idx_fee_collections_period_unit ON fee_collections(period_id, unit_id);
     CREATE INDEX IF NOT EXISTS idx_fee_collections_member ON fee_collections(period_id, member_id);
