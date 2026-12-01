@@ -311,7 +311,10 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
   });
 
   const [showCollectModal, setShowCollectModal] = useState(false);
-  const [collectMode, setCollectMode] = useState<'single' | 'batch'>('single');
+  const [collectMode, setCollectMode] = useState<'unit' | 'single'>('unit');
+  const [collectUnitId, setCollectUnitId] = useState<string>('');
+  const [modalUnitMembers, setModalUnitMembers] = useState<LedgerMember[]>([]);
+  const [loadingModalMembers, setLoadingModalMembers] = useState(false);
   const [collectForm, setCollectForm] = useState({
     member_id: '',
     amount: '',
@@ -442,6 +445,43 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
     [periods, selectedPeriodId],
   );
 
+  useEffect(() => {
+    if (!showCollectModal || !selectedPeriodId || !collectUnitId) {
+      setModalUnitMembers([]);
+      return;
+    }
+    let cancelled = false;
+    setLoadingModalMembers(true);
+    apiFetch<{ ledger: LedgerMember[] }>(
+      `/api/fees/collections?periodId=${selectedPeriodId}&unitId=${collectUnitId}`,
+    )
+      .then((res) => {
+        if (cancelled) return;
+        setModalUnitMembers(res.ledger);
+        const unpaid = res.ledger.filter((m) => m.remaining_amount > 0);
+        setBatchSelectedIds(unpaid.map((m) => m.member_id));
+        setCollectForm((prev) => {
+          const existsInUnit = res.ledger.some((m) => String(m.member_id) === prev.member_id);
+          if (existsInUnit) return prev;
+          const first = unpaid[0] ?? res.ledger[0];
+          return {
+            ...prev,
+            member_id: first ? String(first.member_id) : '',
+            amount: first ? String(first.remaining_amount || currentPeriod?.member_period_fee || '') : '',
+          };
+        });
+      })
+      .catch((err) => {
+        if (!cancelled) notify('err', (err as Error).message);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingModalMembers(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showCollectModal, selectedPeriodId, collectUnitId, currentPeriod?.member_period_fee, notify]);
+
   // ==================== ACTIONS ====================
 
   async function handleSavePeriod(e: React.FormEvent) {
@@ -508,6 +548,10 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
   async function handleRecordCollection(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedPeriodId) return;
+    if (!collectUnitId) {
+      notify('err', 'Vui lòng chọn Chi đoàn trước khi ghi nhận thu.');
+      return;
+    }
     try {
       if (collectMode === 'single') {
         await apiFetch('/api/fees/collections', {
@@ -525,16 +569,17 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
         notify('ok', 'Đã ghi nhận giao dịch thu Đoàn phí.');
       } else {
         const items = batchSelectedIds
-          .map((id) => ledger.find((m) => m.member_id === id))
+          .map((id) => modalUnitMembers.find((m) => m.member_id === id))
           .filter((m): m is LedgerMember => Boolean(m && m.remaining_amount > 0))
           .map((m) => ({
             member_id: m.member_id,
             amount: m.remaining_amount,
           }));
         if (items.length === 0) {
-          notify('err', 'Vui lòng chọn ít nhất một đoàn viên còn thiếu Đoàn phí.');
+          notify('err', 'Vui lòng chọn ít nhất một đoàn viên còn thiếu Đoàn phí trong Chi đoàn.');
           return;
         }
+        const unitLabel = units.find((u) => String(u.id) === collectUnitId)?.name ?? 'Chi đoàn';
         const res = await apiFetch<{ count: number }>('/api/fees/collections', {
           method: 'POST',
           body: JSON.stringify({
@@ -542,11 +587,11 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
             collected_date: collectForm.collected_date,
             collector_name: collectForm.collector_name,
             payment_method: collectForm.payment_method,
-            note: collectForm.note || 'Thu hàng loạt theo kỳ',
+            note: collectForm.note || `Thu Đoàn phí theo ${unitLabel}`,
             items,
           }),
         });
-        notify('ok', `Đã ghi nhận thu Đoàn phí cho ${res.count} đoàn viên.`);
+        notify('ok', `Đã ghi nhận thu Đoàn phí cho ${res.count} đoàn viên thuộc ${unitLabel}.`);
         setBatchSelectedIds([]);
       }
       setShowCollectModal(false);
@@ -1343,10 +1388,12 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                     <button
                       type="button"
                       onClick={() => {
-                        setCollectMode('single');
+                        const defaultUnit = selectedUnitFilter || String(units[0]?.id ?? '');
+                        setCollectMode('unit');
+                        setCollectUnitId(defaultUnit);
                         setCollectForm({
-                          member_id: String(filteredLedger[0]?.member_id ?? ''),
-                          amount: String(filteredLedger[0]?.remaining_amount || currentPeriod?.member_period_fee || ''),
+                          member_id: '',
+                          amount: String(currentPeriod?.member_period_fee || ''),
                           collected_date: new Date().toISOString().slice(0, 10),
                           collector_name: user.full_name,
                           payment_method: 'cash',
@@ -1356,21 +1403,30 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                       }}
                       className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#005baa] text-white text-xs font-semibold hover:bg-[#004a8c] cursor-pointer"
                     >
-                      <Plus className="w-4 h-4" />
-                      Ghi nhận thu
+                      <CheckCircle2 className="w-4 h-4" />
+                      Thu theo Chi đoàn
                     </button>
 
                     <button
                       type="button"
                       onClick={() => {
-                        setCollectMode('batch');
-                        setBatchSelectedIds(filteredLedger.filter((m) => m.remaining_amount > 0).map((m) => m.member_id));
+                        const defaultUnit = selectedUnitFilter || String(units[0]?.id ?? '');
+                        setCollectMode('single');
+                        setCollectUnitId(defaultUnit);
+                        setCollectForm({
+                          member_id: '',
+                          amount: String(currentPeriod?.member_period_fee || ''),
+                          collected_date: new Date().toISOString().slice(0, 10),
+                          collector_name: user.full_name,
+                          payment_method: 'cash',
+                          note: '',
+                        });
                         setShowCollectModal(true);
                       }}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#005baa]/30 text-[#005baa] dark:text-sky-400 text-xs font-semibold hover:bg-[#005baa]/10 cursor-pointer"
                     >
-                      <CheckCircle2 className="w-4 h-4" />
-                      Thu hàng loạt ({filteredLedger.filter((m) => m.remaining_amount > 0).length})
+                      <Plus className="w-4 h-4" />
+                      Thu từng đoàn viên
                     </button>
 
                     <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--border-color)] text-xs font-semibold hover:bg-[var(--bg-subtle)] cursor-pointer">
@@ -1426,6 +1482,7 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                                     type="button"
                                     onClick={() => {
                                       setCollectMode('single');
+                                      setCollectUnitId(String(m.unit_id));
                                       setCollectForm({
                                         member_id: String(m.member_id),
                                         amount: String(m.remaining_amount),
@@ -2332,17 +2389,157 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
         )}
 
         {showCollectModal && (
-          <Modal title={collectMode === 'single' ? 'Ghi nhận thu Đoàn phí' : 'Ghi nhận thu hàng loạt'} onClose={() => setShowCollectModal(false)}>
+          <Modal title="Ghi nhận thu Đoàn phí theo Chi đoàn" onClose={() => setShowCollectModal(false)}>
             <form onSubmit={handleRecordCollection} className="space-y-3 text-xs">
-              {collectMode === 'single' ? (
+              {/* Chọn chế độ thu */}
+              <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[var(--bg-subtle)]">
+                <button
+                  type="button"
+                  onClick={() => setCollectMode('unit')}
+                  className={`py-2 rounded-lg font-semibold transition cursor-pointer ${
+                    collectMode === 'unit'
+                      ? 'bg-[#005baa] text-white shadow-xs'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Thu cả Chi đoàn
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCollectMode('single')}
+                  className={`py-2 rounded-lg font-semibold transition cursor-pointer ${
+                    collectMode === 'single'
+                      ? 'bg-[#005baa] text-white shadow-xs'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Thu từng đoàn viên
+                </button>
+              </div>
+
+              {/* Bước 1: Luôn chọn Chi đoàn */}
+              <div>
+                <label className="font-semibold block mb-1">Chi đoàn *</label>
+                <select
+                  required
+                  value={collectUnitId}
+                  onChange={(e) => {
+                    setCollectUnitId(e.target.value);
+                    setCollectForm((prev) => ({ ...prev, member_id: '' }));
+                  }}
+                  className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
+                >
+                  <option value="">-- Chọn Chi đoàn --</option>
+                  {units.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.code} – {u.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {collectMode === 'unit' ? (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold">
+                      Danh sách đoàn viên trong Chi đoàn ({modalUnitMembers.length})
+                    </span>
+                    {modalUnitMembers.some((m) => m.remaining_amount > 0) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const unpaidIds = modalUnitMembers
+                            .filter((m) => m.remaining_amount > 0)
+                            .map((m) => m.member_id);
+                          setBatchSelectedIds((prev) =>
+                            prev.length === unpaidIds.length ? [] : unpaidIds,
+                          );
+                        }}
+                        className="text-[#005baa] dark:text-sky-400 font-semibold hover:underline cursor-pointer"
+                      >
+                        {batchSelectedIds.length === modalUnitMembers.filter((m) => m.remaining_amount > 0).length
+                          ? 'Bỏ chọn tất cả'
+                          : 'Chọn tất cả chưa đóng'}
+                      </button>
+                    )}
+                  </div>
+
+                  {loadingModalMembers ? (
+                    <div className="p-4 text-center text-[var(--text-secondary)] rounded-lg bg-[var(--bg-subtle)]">
+                      Đang tải danh sách đoàn viên...
+                    </div>
+                  ) : modalUnitMembers.length === 0 ? (
+                    <div className="p-4 text-center text-[var(--text-secondary)] rounded-lg bg-[var(--bg-subtle)]">
+                      Chi đoàn này chưa có đoàn viên.
+                    </div>
+                  ) : (
+                    <div className="max-h-48 overflow-y-auto rounded-xl border border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)]">
+                      {modalUnitMembers.map((m) => {
+                        const isPaid = m.remaining_amount <= 0;
+                        const checked = batchSelectedIds.includes(m.member_id);
+                        return (
+                          <label
+                            key={m.member_id}
+                            className={`flex items-center justify-between gap-2 px-3 py-2 ${
+                              isPaid ? 'opacity-60 bg-[var(--bg-subtle)]/40' : 'hover:bg-[var(--bg-subtle)]/60 cursor-pointer'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <input
+                                type="checkbox"
+                                disabled={isPaid}
+                                checked={checked}
+                                onChange={(e) => {
+                                  setBatchSelectedIds((prev) =>
+                                    e.target.checked
+                                      ? [...prev, m.member_id]
+                                      : prev.filter((id) => id !== m.member_id),
+                                  );
+                                }}
+                              />
+                              <div className="truncate">
+                                <div className="font-semibold truncate">{m.full_name}</div>
+                                <div className="text-[11px] text-[var(--text-secondary)]">{m.position}</div>
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0">
+                              {isPaid ? (
+                                <span className="text-emerald-700 dark:text-emerald-400 font-semibold">Đã đóng đủ</span>
+                              ) : (
+                                <span className="font-bold text-[#005baa] dark:text-sky-400">
+                                  {formatVnd(m.remaining_amount)}
+                                </span>
+                              )}
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="p-3 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 flex items-center justify-between">
+                    <span>
+                      Đã chọn <strong>{batchSelectedIds.length}</strong> đoàn viên
+                    </span>
+                    <span className="font-bold text-[#005baa] dark:text-sky-400 text-sm">
+                      Tổng thu:{' '}
+                      {formatVnd(
+                        modalUnitMembers
+                          .filter((m) => batchSelectedIds.includes(m.member_id))
+                          .reduce((s, m) => s + m.remaining_amount, 0),
+                      )}
+                    </span>
+                  </div>
+                </div>
+              ) : (
                 <>
                   <div>
-                    <label className="font-semibold block mb-1">Đoàn viên *</label>
+                    <label className="font-semibold block mb-1">Đoàn viên trong Chi đoàn *</label>
                     <select
                       required
                       value={collectForm.member_id}
                       onChange={(e) => {
-                        const m = ledger.find((x) => x.member_id === Number(e.target.value));
+                        const m = modalUnitMembers.find((x) => x.member_id === Number(e.target.value));
                         setCollectForm({
                           ...collectForm,
                           member_id: e.target.value,
@@ -2351,10 +2548,12 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                       }}
                       className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
                     >
-                      <option value="">-- Chọn đoàn viên --</option>
-                      {ledger.map((m) => (
+                      <option value="">
+                        {loadingModalMembers ? 'Đang tải...' : '-- Chọn đoàn viên --'}
+                      </option>
+                      {modalUnitMembers.map((m) => (
                         <option key={m.member_id} value={m.member_id}>
-                          {m.full_name} ({m.unit_code}) – Còn thiếu: {formatVnd(m.remaining_amount)}
+                          {m.full_name} ({m.position}) – Còn thiếu: {formatVnd(m.remaining_amount)}
                         </option>
                       ))}
                     </select>
@@ -2371,10 +2570,6 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                     />
                   </div>
                 </>
-              ) : (
-                <div className="p-3 rounded-lg bg-[var(--bg-subtle)]">
-                  Sẽ tự động ghi nhận thu đủ số tiền còn thiếu cho <strong>{batchSelectedIds.length}</strong> đoàn viên đang lọc.
-                </div>
               )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
