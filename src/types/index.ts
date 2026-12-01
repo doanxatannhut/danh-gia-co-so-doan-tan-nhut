@@ -221,10 +221,12 @@ export interface EvaluationDetail {
 
 export interface ReportRow {
   rank: number | null;
+  block_rank?: number | null;
   evaluation_id: number;
   unit_id: number;
   unit_code: string;
   unit_name: string;
+  unit_type?: string;
   secretary_name: string;
   status: EvaluationStatus;
   status_label: string;

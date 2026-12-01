@@ -37,7 +37,7 @@ function findUnicodeFont(bold = false): string | null {
   return null;
 }
 
-async function fetchReportData(versionId: number, unitFilterId?: number) {
+async function fetchReportData(versionId: number, unitFilterId?: number, unitTypeFilter?: string) {
   const db = await getDb();
   const vRes = await db.query<{
     id: number;
@@ -58,11 +58,16 @@ async function fetchReportData(versionId: number, unitFilterId?: number) {
   );
   const totalActiveCriteria = Number(critCountRes.rows[0]?.cnt ?? 0);
 
+  const validBlock = ['dia_ban_dan_cu', 'co_quan', 'truong_hoc'].includes(String(unitTypeFilter ?? ''))
+    ? String(unitTypeFilter)
+    : null;
+
   const rowsRes = await db.query<{
     evaluation_id: number;
     unit_id: number;
     unit_code: string;
     unit_name: string;
+    unit_type: string;
     secretary_name: string;
     status: string;
     self_total: string;
@@ -75,7 +80,7 @@ async function fetchReportData(versionId: number, unitFilterId?: number) {
     self_filled: string;
     review_filled: string;
   }>(
-    `SELECT e.id AS evaluation_id, e.unit_id, u.code AS unit_code, u.name AS unit_name,
+    `SELECT e.id AS evaluation_id, e.unit_id, u.code AS unit_code, u.name AS unit_name, u.unit_type,
             u.secretary_name, e.status,
             e.self_total::text, e.review_total::text, e.official_total::text,
             e.active_max_score::text, e.classification, e.submitted_at, e.confirmed_at,
@@ -89,12 +94,14 @@ async function fetchReportData(versionId: number, unitFilterId?: number) {
                AND (ci.section_type = 'fixed' OR $2 = TRUE)) AS review_filled
      FROM evaluations e
      JOIN units u ON u.id = e.unit_id
-     WHERE e.version_id = $1
+     WHERE e.version_id = $1 AND u.active = TRUE
+       AND ($3::text IS NULL OR u.unit_type = $3)
      ORDER BY COALESCE(e.official_total, -1) DESC, COALESCE(e.review_total, -1) DESC, e.self_total DESC, u.code ASC`,
-    [versionId, points.supplementaryPublished],
+    [versionId, points.supplementaryPublished, validBlock],
   );
 
   let rank = 1;
+  const blockRankCounters: Record<string, number> = {};
   const allRankedRows = rowsRes.rows.map((r) => {
     const selfTotal = Number(r.self_total ?? 0);
     const reviewTotal = r.review_total !== null ? Number(r.review_total) : null;
@@ -105,13 +112,21 @@ async function fetchReportData(versionId: number, unitFilterId?: number) {
       ? Math.round((Number(r.self_filled) / totalActiveCriteria) * 100)
       : 0;
     const assignedRank = officialTotal !== null ? rank++ : null;
+    let blockRank: number | null = null;
+    if (officialTotal !== null) {
+      const next = (blockRankCounters[r.unit_type] ?? 0) + 1;
+      blockRankCounters[r.unit_type] = next;
+      blockRank = next;
+    }
 
     return {
       rank: assignedRank,
+      block_rank: blockRank,
       evaluation_id: r.evaluation_id,
       unit_id: r.unit_id,
       unit_code: r.unit_code,
       unit_name: r.unit_name,
+      unit_type: r.unit_type,
       secretary_name: r.secretary_name,
       status: r.status,
       status_label: STATUS_LABELS[r.status] ?? r.status,
@@ -156,7 +171,8 @@ reportRouter.get('/summary', requireAuth, async (req, res) => {
         ? Number(req.query.unitId)
         : undefined;
 
-    const data = await fetchReportData(versionId, unitFilterId);
+    const unitTypeFilter = req.user!.role === 'unit' ? undefined : (req.query.unitType ? String(req.query.unitType) : undefined);
+    const data = await fetchReportData(versionId, unitFilterId, unitTypeFilter);
     if (!data) {
       res.status(404).json({ error: 'Không tìm thấy phiên bản bảng điểm.' });
       return;
@@ -184,7 +200,8 @@ reportRouter.get('/export/excel', requireAuth, async (req, res) => {
         ? Number(req.query.unitId)
         : undefined;
 
-    const data = await fetchReportData(versionId, unitFilterId);
+    const unitTypeFilter = req.user!.role === 'unit' ? undefined : (req.query.unitType ? String(req.query.unitType) : undefined);
+    const data = await fetchReportData(versionId, unitFilterId, unitTypeFilter);
     if (!data) {
       res.status(404).json({ error: 'Không tìm thấy phiên bản bảng điểm.' });
       return;
@@ -303,7 +320,8 @@ reportRouter.get('/export/pdf', requireAuth, async (req, res) => {
         ? Number(req.query.unitId)
         : undefined;
 
-    const data = await fetchReportData(versionId, unitFilterId);
+    const unitTypeFilter = req.user!.role === 'unit' ? undefined : (req.query.unitType ? String(req.query.unitType) : undefined);
+    const data = await fetchReportData(versionId, unitFilterId, unitTypeFilter);
     if (!data) {
       res.status(404).json({ error: 'Không tìm thấy phiên bản bảng điểm.' });
       return;
