@@ -15,28 +15,91 @@ async function getActiveEvalCount(versionId: number): Promise<number> {
   return Number(res.rows[0]?.cnt ?? 0);
 }
 
-async function checkCanModifySection(versionId: number, sectionType: 'fixed' | 'supplementary'): Promise<string | null> {
+type ModifyCheckResult =
+  | { ok: true; passwordConfirmed: boolean; activeEvals: number; supplementaryPublished: boolean }
+  | { ok: false; status: number; error: string; requiresPassword?: boolean };
+
+async function checkCanModifySection(
+  versionId: number,
+  sectionType: 'fixed' | 'supplementary',
+  userId?: number,
+  confirmPassword?: string,
+): Promise<ModifyCheckResult> {
   const db = await getDb();
   const vRes = await db.query<{ status: string; supplementary_published: boolean }>(
     'SELECT status, supplementary_published FROM scorecard_versions WHERE id = $1',
     [versionId],
   );
   const version = vRes.rows[0];
-  if (!version) return 'Không tìm thấy phiên bản bảng điểm.';
+  if (!version) {
+    return { ok: false, status: 404, error: 'Không tìm thấy phiên bản bảng điểm.' };
+  }
   if (version.status === 'archived') {
-    return 'Phiên bản bảng điểm đã ngừng áp dụng, không thể chỉnh sửa. Hãy sao chép sang phiên bản mới.';
+    return {
+      ok: false,
+      status: 409,
+      error: 'Phiên bản bảng điểm đã ngừng áp dụng, không thể chỉnh sửa. Hãy sao chép sang phiên bản mới.',
+    };
   }
 
   const activeEvals = await getActiveEvalCount(versionId);
   if (activeEvals > 0) {
     if (sectionType === 'fixed') {
-      return `Phiên bản này đã có ${activeEvals} hồ sơ đang đánh giá. Không thể thay đổi bộ tiêu chí cố định khi chưa tạo phiên bản mới.`;
+      return {
+        ok: false,
+        status: 409,
+        error: `Phiên bản này đã có ${activeEvals} hồ sơ đang đánh giá. Không thể thay đổi bộ tiêu chí cố định khi chưa tạo phiên bản mới.`,
+      };
     }
     if (sectionType === 'supplementary' && version.supplementary_published) {
-      return `Bộ tiêu chí bổ sung đã được công bố và có ${activeEvals} hồ sơ đang đánh giá. Hãy tạo phiên bản mới để điều chỉnh.`;
+      const pw = String(confirmPassword ?? '');
+      if (!pw) {
+        return {
+          ok: false,
+          status: 409,
+          error: `Nhóm điểm bổ sung đã công bố và có ${activeEvals} hồ sơ đang đánh giá. Vui lòng nhập mật khẩu đăng nhập để xác nhận điều chỉnh.`,
+          requiresPassword: true,
+        };
+      }
+      if (!userId) {
+        return { ok: false, status: 403, error: 'Không xác định được tài khoản người thao tác.' };
+      }
+      const userRes = await db.query<{ password_hash: string }>(
+        'SELECT password_hash FROM users WHERE id = $1',
+        [userId],
+      );
+      const storedHash = userRes.rows[0]?.password_hash;
+      if (!storedHash || !verifyPassword(pw, storedHash)) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'Mật khẩu xác nhận không chính xác. Thao tác điều chỉnh đã bị hủy.',
+        };
+      }
+      return {
+        ok: true,
+        passwordConfirmed: true,
+        activeEvals,
+        supplementaryPublished: true,
+      };
     }
   }
-  return null;
+  return {
+    ok: true,
+    passwordConfirmed: false,
+    activeEvals,
+    supplementaryPublished: Boolean(version.supplementary_published),
+  };
+}
+
+async function recalculateAllVersionEvaluations(
+  db: Awaited<ReturnType<typeof getDb>>,
+  versionId: number,
+): Promise<void> {
+  const evals = await db.query<{ id: number }>('SELECT id FROM evaluations WHERE version_id = $1', [versionId]);
+  for (const ev of evals.rows) {
+    await recalculateEvaluationTotals(db, ev.id);
+  }
 }
 
 const VALID_UNIT_TYPES = new Set(['all', 'dia_ban_dan_cu', 'co_quan', 'truong_hoc']);
@@ -134,6 +197,49 @@ scorecardRouter.get('/:id', requireAuth, async (req, res) => {
     const points = await getVersionPointSummary(db, versionId);
     const activeEvaluations = await getActiveEvalCount(versionId);
 
+    const logsRes = await db.query<{
+      id: number;
+      actor_id: number | null;
+      actor_name: string;
+      actor_role: string;
+      action: string;
+      entity_type: string;
+      entity_id: string;
+      summary: string;
+      details: string | null;
+      created_at: string;
+    }>(
+      `SELECT id, actor_id, actor_name, actor_role, action, entity_type, entity_id, summary, details, created_at
+       FROM audit_logs
+       WHERE action IN (
+         'CREATE_CRITERIA_GROUP',
+         'DELETE_CRITERIA_GROUP',
+         'CREATE_CRITERION',
+         'UPDATE_CRITERION',
+         'DELETE_CRITERION',
+         'PUBLISH_SUPPLEMENTARY_CRITERIA'
+       )
+       ORDER BY created_at DESC, id DESC
+       LIMIT 200`,
+    );
+
+    const supplementaryHistory = logsRes.rows
+      .filter((row) => {
+        if (row.action === 'PUBLISH_SUPPLEMENTARY_CRITERIA') {
+          return String(row.entity_id) === String(versionId);
+        }
+        if (!row.details) return false;
+        try {
+          const parsed = (
+            typeof row.details === 'string' ? JSON.parse(row.details) : row.details
+          ) as { versionId?: number; sectionType?: string };
+          return Number(parsed.versionId) === versionId && parsed.sectionType === 'supplementary';
+        } catch {
+          return false;
+        }
+      })
+      .slice(0, 50);
+
     res.json({
       version: {
         ...version,
@@ -144,6 +250,7 @@ scorecardRouter.get('/:id', requireAuth, async (req, res) => {
       activeEvaluations,
       groups: groupsRes.rows.map((g) => ({ ...g, max_score: Number(g.max_score) })),
       items: itemsRes.rows.map((i) => ({ ...i, max_score: Number(i.max_score) })),
+      supplementaryHistory,
     });
   } catch (err) {
     console.error('Get scorecard error:', err);
@@ -573,14 +680,16 @@ scorecardRouter.post('/:id/publish-supplementary', requireAuth, requireRoles('ad
   }
 });
 
-// Create criteria group (Admin only)
+// Create criteria group (Admin / Reviewer)
 scorecardRouter.post('/:id/groups', requireAuth, requireRoles('admin', 'reviewer'), async (req, res) => {
   try {
     const versionId = Number(req.params.id);
     const sectionType = req.body?.section_type === 'supplementary' ? 'supplementary' : 'fixed';
-    const lockError = await checkCanModifySection(versionId, sectionType);
-    if (lockError) {
-      res.status(409).json({ error: lockError });
+    const confirmPassword = String(req.body?.confirm_password ?? '');
+    const editReason = String(req.body?.edit_reason ?? '').trim();
+    const modCheck = await checkCanModifySection(versionId, sectionType, req.user!.id, confirmPassword);
+    if (!modCheck.ok) {
+      res.status(modCheck.status).json({ error: modCheck.error, requiresPassword: modCheck.requiresPassword });
       return;
     }
 
@@ -611,12 +720,24 @@ scorecardRouter.post('/:id/groups', requireAuth, requireRoles('admin', 'reviewer
       [versionId, sectionType, code, title, description, maxScore, nextOrder],
     );
 
+    const prefix = modCheck.passwordConfirmed
+      ? `[Xác nhận mật khẩu • ${modCheck.activeEvals} hồ sơ] `
+      : '';
     await writeAuditLog({
       user: req.user!,
       action: 'CREATE_CRITERIA_GROUP',
       entityType: 'criteria_group',
       entityId: String(inserted.rows[0].id),
-      summary: `Thêm nhóm tiêu chí ${code} (${sectionType === 'fixed' ? '60 điểm cố định' : '40 điểm bổ sung'}): ${title}`,
+      summary: `${prefix}Thêm nhóm tiêu chí ${code} (${sectionType === 'fixed' ? '60 điểm cố định' : '40 điểm bổ sung'}): ${title}`,
+      details: {
+        versionId,
+        sectionType,
+        passwordConfirmed: modCheck.passwordConfirmed,
+        activeEvaluations: modCheck.activeEvals,
+        editReason: editReason || undefined,
+        code,
+        title,
+      },
     });
 
     res.status(201).json({ group: { ...inserted.rows[0], max_score: Number(inserted.rows[0].max_score) } });
@@ -626,11 +747,13 @@ scorecardRouter.post('/:id/groups', requireAuth, requireRoles('admin', 'reviewer
   }
 });
 
-// Delete criteria group (Admin only)
+// Delete criteria group (Admin / Reviewer)
 scorecardRouter.delete('/:id/groups/:groupId', requireAuth, requireRoles('admin', 'reviewer'), async (req, res) => {
   try {
     const versionId = Number(req.params.id);
     const groupId = Number(req.params.groupId);
+    const confirmPassword = String(req.body?.confirm_password ?? '');
+    const editReason = String(req.body?.edit_reason ?? '').trim();
     const db = await getDb();
     const gRes = await db.query<{ section_type: 'fixed' | 'supplementary'; code: string; title: string }>(
       'SELECT section_type, code, title FROM criteria_groups WHERE id = $1 AND version_id = $2',
@@ -641,19 +764,36 @@ scorecardRouter.delete('/:id/groups/:groupId', requireAuth, requireRoles('admin'
       res.status(404).json({ error: 'Không tìm thấy nhóm tiêu chí.' });
       return;
     }
-    const lockError = await checkCanModifySection(versionId, group.section_type);
-    if (lockError) {
-      res.status(409).json({ error: lockError });
+    const modCheck = await checkCanModifySection(versionId, group.section_type, req.user!.id, confirmPassword);
+    if (!modCheck.ok) {
+      res.status(modCheck.status).json({ error: modCheck.error, requiresPassword: modCheck.requiresPassword });
       return;
     }
 
     await db.query('DELETE FROM criteria_groups WHERE id = $1', [groupId]);
+
+    if (group.section_type === 'supplementary' && modCheck.supplementaryPublished) {
+      await recalculateAllVersionEvaluations(db, versionId);
+    }
+
+    const prefix = modCheck.passwordConfirmed
+      ? `[Xác nhận mật khẩu • ${modCheck.activeEvals} hồ sơ] `
+      : '';
     await writeAuditLog({
       user: req.user!,
       action: 'DELETE_CRITERIA_GROUP',
       entityType: 'criteria_group',
       entityId: groupId,
-      summary: `Xóa nhóm tiêu chí ${group.code}: ${group.title}`,
+      summary: `${prefix}Xóa nhóm tiêu chí ${group.code}: ${group.title}`,
+      details: {
+        versionId,
+        sectionType: group.section_type,
+        passwordConfirmed: modCheck.passwordConfirmed,
+        activeEvaluations: modCheck.activeEvals,
+        editReason: editReason || undefined,
+        code: group.code,
+        title: group.title,
+      },
     });
 
     res.json({ ok: true });
@@ -695,9 +835,11 @@ scorecardRouter.post('/:id/items', requireAuth, requireRoles('admin', 'reviewer'
       return;
     }
 
-    const lockError = await checkCanModifySection(versionId, group.section_type);
-    if (lockError) {
-      res.status(409).json({ error: lockError });
+    const confirmPassword = String(req.body?.confirm_password ?? '');
+    const editReason = String(req.body?.edit_reason ?? '').trim();
+    const modCheck = await checkCanModifySection(versionId, group.section_type, req.user!.id, confirmPassword);
+    if (!modCheck.ok) {
+      res.status(modCheck.status).json({ error: modCheck.error, requiresPassword: modCheck.requiresPassword });
       return;
     }
 
@@ -741,12 +883,29 @@ scorecardRouter.post('/:id/items', requireAuth, requireRoles('admin', 'reviewer'
       [groupId],
     );
 
+    if (group.section_type === 'supplementary' && modCheck.supplementaryPublished) {
+      await recalculateAllVersionEvaluations(db, versionId);
+    }
+
+    const prefix = modCheck.passwordConfirmed
+      ? `[Xác nhận mật khẩu • ${modCheck.activeEvals} hồ sơ] `
+      : '';
     await writeAuditLog({
       user: req.user!,
       action: 'CREATE_CRITERION',
       entityType: 'criteria_item',
       entityId: String(inserted.rows[0].id),
-      summary: `Thêm tiêu chí ${code} (${maxScore} điểm): ${title}`,
+      summary: `${prefix}Thêm tiêu chí ${code} (${maxScore} điểm): ${title}`,
+      details: {
+        versionId,
+        sectionType: group.section_type,
+        passwordConfirmed: modCheck.passwordConfirmed,
+        activeEvaluations: modCheck.activeEvals,
+        editReason: editReason || undefined,
+        code,
+        title,
+        maxScore,
+      },
     });
 
     res.status(201).json({ item: { ...inserted.rows[0], max_score: Number(inserted.rows[0].max_score) } });
@@ -781,9 +940,11 @@ scorecardRouter.patch('/:id/items/:itemId', requireAuth, requireRoles('admin', '
       return;
     }
 
-    const lockError = await checkCanModifySection(versionId, existing.section_type);
-    if (lockError) {
-      res.status(409).json({ error: lockError });
+    const confirmPassword = String(req.body?.confirm_password ?? '');
+    const editReason = String(req.body?.edit_reason ?? '').trim();
+    const modCheck = await checkCanModifySection(versionId, existing.section_type, req.user!.id, confirmPassword);
+    if (!modCheck.ok) {
+      res.status(modCheck.status).json({ error: modCheck.error, requiresPassword: modCheck.requiresPassword });
       return;
     }
 
@@ -831,12 +992,28 @@ scorecardRouter.patch('/:id/items/:itemId', requireAuth, requireRoles('admin', '
       [existing.group_id],
     );
 
+    if (existing.section_type === 'supplementary' && modCheck.supplementaryPublished) {
+      await recalculateAllVersionEvaluations(db, versionId);
+    }
+
+    const prefix = modCheck.passwordConfirmed
+      ? `[Xác nhận mật khẩu • ${modCheck.activeEvals} hồ sơ] `
+      : '';
     await writeAuditLog({
       user: req.user!,
       action: 'UPDATE_CRITERION',
       entityType: 'criteria_item',
       entityId: itemId,
-      summary: `Cập nhật tiêu chí ${code} (${oldMax} → ${newMax} điểm)`,
+      summary: `${prefix}Cập nhật tiêu chí ${code} (${oldMax} → ${newMax} điểm): ${title}`,
+      details: {
+        versionId,
+        sectionType: existing.section_type,
+        passwordConfirmed: modCheck.passwordConfirmed,
+        activeEvaluations: modCheck.activeEvals,
+        editReason: editReason || undefined,
+        before: { code: existing.code, title: existing.title, maxScore: oldMax },
+        after: { code, title, maxScore: newMax },
+      },
     });
 
     res.json({ item: { ...updated.rows[0], max_score: Number(updated.rows[0].max_score) } });
@@ -864,9 +1041,11 @@ scorecardRouter.delete('/:id/items/:itemId', requireAuth, requireRoles('admin', 
       return;
     }
 
-    const lockError = await checkCanModifySection(versionId, existing.section_type);
-    if (lockError) {
-      res.status(409).json({ error: lockError });
+    const confirmPassword = String(req.body?.confirm_password ?? '');
+    const editReason = String(req.body?.edit_reason ?? '').trim();
+    const modCheck = await checkCanModifySection(versionId, existing.section_type, req.user!.id, confirmPassword);
+    if (!modCheck.ok) {
+      res.status(modCheck.status).json({ error: modCheck.error, requiresPassword: modCheck.requiresPassword });
       return;
     }
 
@@ -878,12 +1057,28 @@ scorecardRouter.delete('/:id/items/:itemId', requireAuth, requireRoles('admin', 
       [existing.group_id],
     );
 
+    if (existing.section_type === 'supplementary' && modCheck.supplementaryPublished) {
+      await recalculateAllVersionEvaluations(db, versionId);
+    }
+
+    const prefix = modCheck.passwordConfirmed
+      ? `[Xác nhận mật khẩu • ${modCheck.activeEvals} hồ sơ] `
+      : '';
     await writeAuditLog({
       user: req.user!,
       action: 'DELETE_CRITERION',
       entityType: 'criteria_item',
       entityId: itemId,
-      summary: `Xóa tiêu chí ${existing.code}: ${existing.title}`,
+      summary: `${prefix}Xóa tiêu chí ${existing.code}: ${existing.title}`,
+      details: {
+        versionId,
+        sectionType: existing.section_type,
+        passwordConfirmed: modCheck.passwordConfirmed,
+        activeEvaluations: modCheck.activeEvals,
+        editReason: editReason || undefined,
+        code: existing.code,
+        title: existing.title,
+      },
     });
 
     res.json({ ok: true });

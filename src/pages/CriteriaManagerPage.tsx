@@ -13,15 +13,18 @@ import {
   X,
   ArrowLeft,
   Clock,
+  History,
+  ShieldCheck,
 } from 'lucide-react';
 import type {
+  AuditLogItem,
   CriteriaGroup,
   CriteriaItem,
   PointSummary,
   ScorecardUnitType,
   ScorecardVersion,
 } from '../types';
-import { apiFetch, formatDateTime, SCORECARD_BLOCK_LABELS } from '../utils/api';
+import { apiFetch, formatDateTime, ROLE_LABELS, SCORECARD_BLOCK_LABELS } from '../utils/api';
 
 interface CriteriaManagerPageProps {
   versions: ScorecardVersion[];
@@ -36,6 +39,13 @@ interface VersionDetailResponse {
   activeEvaluations: number;
   groups: CriteriaGroup[];
   items: CriteriaItem[];
+  supplementaryHistory?: AuditLogItem[];
+}
+
+interface PendingProtectedAction {
+  title: string;
+  description: string;
+  execute: (confirmPassword: string, editReason: string) => Promise<void>;
 }
 
 function toLocalInputValue(iso: string | null | undefined): string {
@@ -91,6 +101,12 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
   const [forceDeletePassword, setForceDeletePassword] = useState('');
   const [forceDeleteError, setForceDeleteError] = useState('');
   const [forceDeleting, setForceDeleting] = useState(false);
+
+  const [pendingProtected, setPendingProtected] = useState<PendingProtectedAction | null>(null);
+  const [protectedPassword, setProtectedPassword] = useState('');
+  const [protectedReason, setProtectedReason] = useState('');
+  const [protectedError, setProtectedError] = useState('');
+  const [protectedBusy, setProtectedBusy] = useState(false);
   const [itemForm, setItemForm] = useState({
     group_id: 0,
     code: '',
@@ -316,35 +332,101 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
     }
   }
 
+  function openProtectedModal(action: PendingProtectedAction) {
+    setProtectedPassword('');
+    setProtectedReason('');
+    setProtectedError('');
+    setPendingProtected(action);
+  }
+
+  async function handleConfirmProtectedAction(e: React.FormEvent) {
+    e.preventDefault();
+    if (!pendingProtected) return;
+    setProtectedError('');
+    setProtectedBusy(true);
+    try {
+      await pendingProtected.execute(protectedPassword, protectedReason.trim());
+      setPendingProtected(null);
+      setProtectedPassword('');
+      setProtectedReason('');
+    } catch (err) {
+      setProtectedError(err instanceof Error ? err.message : 'Xác nhận mật khẩu thất bại.');
+    } finally {
+      setProtectedBusy(false);
+    }
+  }
+
+  async function submitAddGroup(confirmPassword?: string, editReason?: string) {
+    if (!detail) return;
+    await apiFetch(`/api/scorecards/${detail.version.id}/groups`, {
+      method: 'POST',
+      body: JSON.stringify({
+        ...groupForm,
+        section_type: sectionTab,
+        max_score: 0,
+        ...(confirmPassword ? { confirm_password: confirmPassword } : {}),
+        ...(editReason ? { edit_reason: editReason } : {}),
+      }),
+    });
+    setShowGroupModal(false);
+    setGroupForm({ code: '', title: '', description: '' });
+    await loadDetail(detail.version.id);
+    onVersionsChanged();
+    showToastMsg('Đã thêm nhóm tiêu chí mới.');
+  }
+
   async function handleAddGroup(e: React.FormEvent) {
     e.preventDefault();
     if (!detail) return;
     setError('');
-    try {
-      await apiFetch(`/api/scorecards/${detail.version.id}/groups`, {
-        method: 'POST',
-        body: JSON.stringify({
-          ...groupForm,
-          section_type: sectionTab,
-          max_score: 0,
-        }),
+    if (requiresSuppPassword) {
+      openProtectedModal({
+        title: `Xác nhận thêm nhóm tiêu chí bổ sung "${groupForm.code}"`,
+        description: `Nhóm điểm bổ sung đã công bố và đang có ${activeEvaluations} hồ sơ đánh giá. Vui lòng nhập mật khẩu đăng nhập để xác nhận thao tác.`,
+        execute: (pw, reason) => submitAddGroup(pw, reason),
       });
-      setShowGroupModal(false);
-      setGroupForm({ code: '', title: '', description: '' });
-      await loadDetail(detail.version.id);
-      showToastMsg('Đã thêm nhóm tiêu chí mới.');
+      return;
+    }
+    try {
+      await submitAddGroup();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể thêm nhóm tiêu chí.');
     }
   }
 
+  async function submitDeleteGroup(groupId: number, confirmPassword?: string, editReason?: string) {
+    if (!detail) return;
+    await apiFetch(`/api/scorecards/${detail.version.id}/groups/${groupId}`, {
+      method: 'DELETE',
+      ...(confirmPassword
+        ? {
+            body: JSON.stringify({
+              confirm_password: confirmPassword,
+              ...(editReason ? { edit_reason: editReason } : {}),
+            }),
+          }
+        : {}),
+    });
+    await loadDetail(detail.version.id);
+    onVersionsChanged();
+    showToastMsg('Đã xóa nhóm tiêu chí.');
+  }
+
   async function handleDeleteGroup(groupId: number) {
-    if (!detail || !window.confirm('Xóa nhóm tiêu chí này và toàn bộ tiêu chí con bên trong?')) return;
+    if (!detail) return;
+    if (requiresSuppPassword) {
+      const grp = groups.find((g) => g.id === groupId);
+      openProtectedModal({
+        title: `Xác nhận xóa nhóm tiêu chí bổ sung ${grp ? `"${grp.code}"` : ''}`,
+        description: `Thao tác này sẽ xóa nhóm và toàn bộ tiêu chí con bên trong khi đang có ${activeEvaluations} hồ sơ đánh giá. Thang điểm hiệu lực của các hồ sơ sẽ được tính lại tự động.`,
+        execute: (pw, reason) => submitDeleteGroup(groupId, pw, reason),
+      });
+      return;
+    }
+    if (!window.confirm('Xóa nhóm tiêu chí này và toàn bộ tiêu chí con bên trong?')) return;
     setError('');
     try {
-      await apiFetch(`/api/scorecards/${detail.version.id}/groups/${groupId}`, { method: 'DELETE' });
-      await loadDetail(detail.version.id);
-      showToastMsg('Đã xóa nhóm tiêu chí.');
+      await submitDeleteGroup(groupId);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể xóa nhóm.');
     }
@@ -382,51 +464,93 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
     setShowItemModal(true);
   }
 
+  async function submitSaveItem(confirmPassword?: string, editReason?: string) {
+    if (!detail) return;
+    const payload = {
+      group_id: itemForm.group_id,
+      code: itemForm.code,
+      title: itemForm.title,
+      scoring_guide: itemForm.scoring_guide,
+      evidence_requirement: itemForm.evidence_requirement,
+      target_output: itemForm.target_output,
+      tracking_product: itemForm.tracking_product,
+      item_type: itemForm.item_type,
+      max_score: itemForm.item_type === 'normal' ? Number(itemForm.max_score) : 0,
+      ...(confirmPassword ? { confirm_password: confirmPassword } : {}),
+      ...(editReason ? { edit_reason: editReason } : {}),
+    };
+    if (editingItem) {
+      await apiFetch(`/api/scorecards/${detail.version.id}/items/${editingItem.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      showToastMsg('Đã cập nhật tiêu chí.');
+    } else {
+      await apiFetch(`/api/scorecards/${detail.version.id}/items`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      showToastMsg('Đã thêm tiêu chí mới.');
+    }
+    setShowItemModal(false);
+    await loadDetail(detail.version.id);
+    onVersionsChanged();
+  }
+
   async function handleSaveItem(e: React.FormEvent) {
     e.preventDefault();
     if (!detail) return;
     setError('');
+    if (requiresSuppPassword) {
+      openProtectedModal({
+        title: editingItem
+          ? `Xác nhận cập nhật tiêu chí bổ sung "${itemForm.code}"`
+          : `Xác nhận thêm tiêu chí bổ sung "${itemForm.code}"`,
+        description: `Nhóm điểm bổ sung đã công bố và đang có ${activeEvaluations} hồ sơ đánh giá. Vui lòng xác nhận mật khẩu đăng nhập; hệ thống sẽ lưu lịch sử chỉnh sửa và tính lại thang điểm hiệu lực.`,
+        execute: (pw, reason) => submitSaveItem(pw, reason),
+      });
+      return;
+    }
     try {
-      const payload = {
-        group_id: itemForm.group_id,
-        code: itemForm.code,
-        title: itemForm.title,
-        scoring_guide: itemForm.scoring_guide,
-        evidence_requirement: itemForm.evidence_requirement,
-        target_output: itemForm.target_output,
-        tracking_product: itemForm.tracking_product,
-        item_type: itemForm.item_type,
-        max_score: itemForm.item_type === 'normal' ? Number(itemForm.max_score) : 0,
-      };
-      if (editingItem) {
-        await apiFetch(`/api/scorecards/${detail.version.id}/items/${editingItem.id}`, {
-          method: 'PATCH',
-          body: JSON.stringify(payload),
-        });
-        showToastMsg('Đã cập nhật tiêu chí.');
-      } else {
-        await apiFetch(`/api/scorecards/${detail.version.id}/items`, {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        });
-        showToastMsg('Đã thêm tiêu chí mới.');
-      }
-      setShowItemModal(false);
-      await loadDetail(detail.version.id);
-      onVersionsChanged();
+      await submitSaveItem();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể lưu tiêu chí.');
     }
   }
 
+  async function submitDeleteItem(itemId: number, confirmPassword?: string, editReason?: string) {
+    if (!detail) return;
+    await apiFetch(`/api/scorecards/${detail.version.id}/items/${itemId}`, {
+      method: 'DELETE',
+      ...(confirmPassword
+        ? {
+            body: JSON.stringify({
+              confirm_password: confirmPassword,
+              ...(editReason ? { edit_reason: editReason } : {}),
+            }),
+          }
+        : {}),
+    });
+    await loadDetail(detail.version.id);
+    onVersionsChanged();
+    showToastMsg('Đã xóa tiêu chí.');
+  }
+
   async function handleDeleteItem(itemId: number) {
-    if (!detail || !window.confirm('Xóa tiêu chí này khỏi bảng điểm?')) return;
+    if (!detail) return;
+    if (requiresSuppPassword) {
+      const it = items.find((i) => i.id === itemId);
+      openProtectedModal({
+        title: `Xác nhận xóa tiêu chí bổ sung ${it ? `"${it.code}"` : ''}`,
+        description: `Xóa tiêu chí này khi đang có ${activeEvaluations} hồ sơ đánh giá. Thang điểm hiệu lực của các hồ sơ sẽ được tính lại tự động và lịch sử sẽ được lưu lại.`,
+        execute: (pw, reason) => submitDeleteItem(itemId, pw, reason),
+      });
+      return;
+    }
+    if (!window.confirm('Xóa tiêu chí này khỏi bảng điểm?')) return;
     setError('');
     try {
-      await apiFetch(`/api/scorecards/${detail.version.id}/items/${itemId}`, { method: 'DELETE' });
-      await loadDetail(detail.version.id);
-      onVersionsChanged();
-      showToastMsg('Đã xóa tiêu chí.');
+      await submitDeleteItem(itemId);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể xóa tiêu chí.');
     }
@@ -441,12 +565,21 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
   const activeEvaluations = detail?.activeEvaluations ?? 0;
   const groups = detail?.groups ?? [];
   const items = detail?.items ?? [];
+  const supplementaryHistory = detail?.supplementaryHistory ?? [];
   const filteredGroups = groups.filter((g) => g.section_type === sectionTab);
+
+  const requiresSuppPassword = Boolean(
+    version &&
+      version.status !== 'archived' &&
+      sectionTab === 'supplementary' &&
+      activeEvaluations > 0 &&
+      version.supplementary_published,
+  );
 
   const isSectionLocked = Boolean(
     version &&
       (version.status === 'archived' ||
-        (activeEvaluations > 0 && (sectionTab === 'fixed' || version.supplementary_published))),
+        (activeEvaluations > 0 && sectionTab === 'fixed')),
   );
 
   return (
@@ -920,7 +1053,19 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
           <span>
             {version.status === 'archived'
               ? 'Phiên bản này đã ngừng áp dụng và chỉ để tra cứu. Hãy sao chép sang phiên bản mới để chỉnh sửa.'
-              : `Phiên bản này đã có ${activeEvaluations} hồ sơ đang đánh giá nên bộ tiêu chí này đã được khóa bảo vệ. Để điều chỉnh, vui lòng nhấn "Sao chép sang năm/phiên bản mới".`}
+              : `Phiên bản này đã có ${activeEvaluations} hồ sơ đang đánh giá nên bộ tiêu chí cố định đã được khóa bảo vệ. Để điều chỉnh, vui lòng nhấn "Sao chép sang năm/phiên bản mới".`}
+          </span>
+        </div>
+      )}
+
+      {/* Password-Protected Supplementary Edit Notice */}
+      {requiresSuppPassword && (
+        <div className="p-3.5 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-blue-900 dark:text-blue-200 text-xs sm:text-sm flex items-start gap-2.5">
+          <ShieldCheck className="w-4 h-4 shrink-0 text-[#005baa] dark:text-sky-400 mt-0.5" />
+          <span>
+            <strong>Cho phép điều chỉnh nhóm điểm bổ sung có xác nhận mật khẩu:</strong> Bộ tiêu chí bổ sung đã công bố và đang có{' '}
+            <strong>{activeEvaluations} hồ sơ</strong> đánh giá. Mọi thao tác thêm, sửa hoặc xóa đều yêu cầu{' '}
+            <strong>xác nhận lại mật khẩu đăng nhập</strong> và được lưu đầy đủ lịch sử chỉnh sửa cùng người thao tác.
           </span>
         </div>
       )}
@@ -1037,6 +1182,78 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Supplementary Edit History */}
+      {sectionTab === 'supplementary' && (
+        <div className="card-surface p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <History className="w-4 h-4 text-[#005baa] dark:text-sky-400" />
+              <h2 className="text-sm font-bold">Lịch sử chỉnh sửa nhóm điểm bổ sung</h2>
+            </div>
+            <span className="text-xs text-[var(--text-secondary)]">
+              {supplementaryHistory.length} thao tác gần nhất
+            </span>
+          </div>
+          {supplementaryHistory.length === 0 ? (
+            <div className="text-xs text-[var(--text-secondary)] italic py-2">
+              Chưa có lịch sử chỉnh sửa nào cho nhóm điểm bổ sung của bảng điểm này.
+            </div>
+          ) : (
+            <div className="divide-y divide-[var(--border-subtle)]">
+              {supplementaryHistory.map((log) => {
+                let parsed: {
+                  passwordConfirmed?: boolean;
+                  editReason?: string;
+                  before?: { code?: string; title?: string; maxScore?: number };
+                  after?: { code?: string; title?: string; maxScore?: number };
+                } | null = null;
+                if (log.details) {
+                  try {
+                    parsed =
+                      typeof log.details === 'string'
+                        ? JSON.parse(log.details)
+                        : (log.details as unknown as {
+                            passwordConfirmed?: boolean;
+                            editReason?: string;
+                            before?: { code?: string; title?: string; maxScore?: number };
+                            after?: { code?: string; title?: string; maxScore?: number };
+                          });
+                  } catch {
+                    parsed = null;
+                  }
+                }
+                return (
+                  <div key={log.id} className="py-2.5 flex flex-col sm:flex-row sm:items-start justify-between gap-2 text-xs">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-[var(--text-primary)]">{log.actor_name}</span>
+                        <span className="px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[10px] font-medium text-[var(--text-secondary)]">
+                          {ROLE_LABELS[log.actor_role as keyof typeof ROLE_LABELS] ?? log.actor_role}
+                        </span>
+                        {parsed?.passwordConfirmed && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold">
+                            <ShieldCheck className="w-3 h-3" /> Đã xác nhận mật khẩu
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[var(--text-primary)]">{log.summary}</div>
+                      {parsed?.editReason && (
+                        <div className="text-[11px] text-[var(--text-secondary)]">
+                          <strong>Lý do:</strong> {parsed.editReason}
+                        </div>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-[var(--text-secondary)] shrink-0 whitespace-nowrap">
+                      {formatDateTime(log.created_at)}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -1359,6 +1576,77 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
                 className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-semibold disabled:opacity-50 cursor-pointer"
               >
                 {forceDeleting ? 'Đang xác thực...' : 'Xác nhận xóa vĩnh viễn'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal: Password Confirmation for Supplementary Criteria Edits when Active Evaluations Exist */}
+      {pendingProtected && (
+        <div className="fixed inset-0 z-[60] bg-slate-950/60 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <form onSubmit={handleConfirmProtectedAction} className="card-surface max-w-md w-full p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-blue-100 dark:bg-blue-950/60 text-[#005baa] dark:text-sky-400 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold">{pendingProtected.title}</h3>
+                <p className="text-xs text-[var(--text-secondary)] mt-1">{pendingProtected.description}</p>
+              </div>
+            </div>
+
+            {protectedError && (
+              <div role="alert" className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-xs">
+                {protectedError}
+              </div>
+            )}
+
+            <div className="space-y-3 text-sm">
+              <div>
+                <label htmlFor="supp-edit-reason" className="block text-xs font-semibold mb-1">
+                  Lý do điều chỉnh (tùy chọn, lưu vào lịch sử)
+                </label>
+                <input
+                  id="supp-edit-reason"
+                  type="text"
+                  value={protectedReason}
+                  onChange={(e) => setProtectedReason(e.target.value)}
+                  placeholder="VD: Điều chỉnh theo công văn hướng dẫn mới..."
+                  className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] text-sm"
+                />
+              </div>
+              <div>
+                <label htmlFor="supp-confirm-password" className="block text-xs font-semibold mb-1">
+                  Nhập mật khẩu đăng nhập của bạn để xác nhận *
+                </label>
+                <input
+                  id="supp-confirm-password"
+                  type="password"
+                  required
+                  autoFocus
+                  value={protectedPassword}
+                  onChange={(e) => setProtectedPassword(e.target.value)}
+                  placeholder="Nhập mật khẩu tài khoản hiện tại"
+                  className="w-full px-3 py-2.5 rounded-lg border border-[#005baa] bg-[var(--bg-surface)] text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingProtected(null)}
+                className="px-4 py-2 rounded-lg border border-[var(--border-color)] text-sm cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={protectedBusy || !protectedPassword}
+                className="px-4 py-2 rounded-lg bg-[#005baa] hover:bg-[#004a8c] text-white text-sm font-semibold disabled:opacity-50 cursor-pointer"
+              >
+                {protectedBusy ? 'Đang xác thực...' : 'Xác nhận & Lưu'}
               </button>
             </div>
           </form>

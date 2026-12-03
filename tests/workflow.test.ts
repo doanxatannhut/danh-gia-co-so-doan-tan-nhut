@@ -266,6 +266,51 @@ test('4. Immutability guard, 40-pt supplementary cap & Excel/PDF exports', async
   });
   assert.equal(overCapRes.status, 400);
 
+  // Add a valid supplementary item, publish supplementary, then verify password-confirmed edit + history
+  const validSuppItemRes = await request('POST', `/api/scorecards/${v2026.id}/items`, {
+    cookie: adminCookie,
+    body: { group_id: group.id, code: 'BS-1.1', title: 'Số hóa hồ sơ', max_score: 10 },
+  });
+  assert.equal(validSuppItemRes.status, 201);
+  const suppItem = validSuppItemRes.json().item;
+
+  const pubSuppRes = await request('POST', `/api/scorecards/${v2026.id}/publish-supplementary`, {
+    cookie: adminCookie,
+  });
+  assert.equal(pubSuppRes.status, 200);
+
+  // Without password -> 409 requiresPassword
+  const noPwRes = await request('PATCH', `/api/scorecards/${v2026.id}/items/${suppItem.id}`, {
+    cookie: adminCookie,
+    body: { max_score: 12 },
+  });
+  assert.equal(noPwRes.status, 409);
+  assert.equal(noPwRes.json().requiresPassword, true);
+
+  // Wrong password -> 403
+  const wrongPwRes = await request('PATCH', `/api/scorecards/${v2026.id}/items/${suppItem.id}`, {
+    cookie: adminCookie,
+    body: { max_score: 12, confirm_password: 'wrong-password' },
+  });
+  assert.equal(wrongPwRes.status, 403);
+
+  // Correct password -> 200 + audit history recorded
+  const okPwRes = await request('PATCH', `/api/scorecards/${v2026.id}/items/${suppItem.id}`, {
+    cookie: adminCookie,
+    body: { max_score: 12, confirm_password: 'admin123', edit_reason: 'Điều chỉnh theo công văn mới' },
+  });
+  assert.equal(okPwRes.status, 200);
+  assert.equal(okPwRes.json().item.max_score, 12);
+
+  const detailAfterEdit = (await request('GET', `/api/scorecards/${v2026.id}`, { cookie: adminCookie })).json();
+  assert.ok(Array.isArray(detailAfterEdit.supplementaryHistory));
+  const latestUpdate = detailAfterEdit.supplementaryHistory.find(
+    (h: { action: string }) => h.action === 'UPDATE_CRITERION',
+  );
+  assert.ok(latestUpdate, 'Expected UPDATE_CRITERION in supplementaryHistory');
+  assert.ok(String(latestUpdate.summary).includes('Xác nhận mật khẩu'));
+  assert.ok(String(latestUpdate.actor_name).length > 0);
+
   const excelRes = await request('GET', `/api/reports/export/excel?versionId=${v2026.id}`, { cookie: adminCookie });
   assert.equal(excelRes.status, 200);
   assert.ok(String(excelRes.headers['content-type']).includes('spreadsheetml'));
