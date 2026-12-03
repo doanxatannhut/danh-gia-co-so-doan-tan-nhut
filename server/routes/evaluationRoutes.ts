@@ -257,6 +257,38 @@ async function computeUnitFeeLinkStatus(db: Awaited<ReturnType<typeof getDb>>, u
   };
 }
 
+async function checkSelfAssessWindow(
+  db: Awaited<ReturnType<typeof getDb>>,
+  versionId: number,
+): Promise<{ allowed: true } | { allowed: false; error: string }> {
+  const res = await db.query<{ self_assess_start: string | null; self_assess_end: string | null }>(
+    'SELECT self_assess_start, self_assess_end FROM scorecard_versions WHERE id = $1',
+    [versionId],
+  );
+  const v = res.rows[0];
+  if (!v) return { allowed: true };
+  const now = Date.now();
+  if (v.self_assess_start) {
+    const startMs = new Date(v.self_assess_start).getTime();
+    if (!Number.isNaN(startMs) && now < startMs) {
+      return {
+        allowed: false,
+        error: `Chưa đến thời gian tự đánh giá (mở từ ${new Date(v.self_assess_start).toLocaleString('vi-VN')}).`,
+      };
+    }
+  }
+  if (v.self_assess_end) {
+    const endMs = new Date(v.self_assess_end).getTime();
+    if (!Number.isNaN(endMs) && now > endMs) {
+      return {
+        allowed: false,
+        error: `Đã hết thời gian tự đánh giá (hạn cuối ${new Date(v.self_assess_end).toLocaleString('vi-VN')}). Vui lòng liên hệ Đoàn xã để gia hạn.`,
+      };
+    }
+  }
+  return { allowed: true };
+}
+
 // Get full evaluation dossier
 evaluationRouter.get('/evaluations/:id', requireAuth, async (req, res) => {
   try {
@@ -288,11 +320,13 @@ evaluationRouter.get('/evaluations/:id', requireAuth, async (req, res) => {
       version_year: number;
       version_period: string;
       supplementary_published: boolean;
+      self_assess_start: string | null;
+      self_assess_end: string | null;
     }>(
       `SELECT e.*,
               u.code AS unit_code, u.name AS unit_name, u.unit_type, u.secretary_name, u.member_count,
               v.code AS version_code, v.title AS version_title, v.year AS version_year, v.period AS version_period,
-              v.supplementary_published
+              v.supplementary_published, v.self_assess_start, v.self_assess_end
        FROM evaluations e
        JOIN units u ON u.id = e.unit_id
        JOIN scorecard_versions v ON v.id = e.version_id
@@ -455,6 +489,13 @@ evaluationRouter.put('/evaluations/:id/self-score', requireAuth, async (req, res
       res.status(409).json({ error: 'Hồ sơ đã gửi về Đoàn xã và bị khóa chỉnh sửa. Chỉ được chỉnh sửa khi Đoàn xã trả hồ sơ.' });
       return;
     }
+    if (req.user!.role === 'unit') {
+      const win = await checkSelfAssessWindow(db, evaluation.version_id);
+      if (!win.allowed) {
+        res.status(403).json({ error: win.error });
+        return;
+      }
+    }
 
     const critRes = await db.query<{ max_score: string; code: string; item_type: string }>(
       'SELECT max_score, code, item_type FROM criteria_items WHERE id = $1 AND version_id = $2',
@@ -555,6 +596,13 @@ evaluationRouter.post('/evaluations/:id/submit', requireAuth, async (req, res) =
     if (!['not_started', 'self_assessing', 'needs_revision'].includes(evaluation.status)) {
       res.status(409).json({ error: 'Hồ sơ đã được gửi hoặc đã hoàn tất.' });
       return;
+    }
+    if (req.user!.role === 'unit') {
+      const win = await checkSelfAssessWindow(db, evaluation.version_id);
+      if (!win.allowed) {
+        res.status(403).json({ error: win.error });
+        return;
+      }
     }
 
     const points = await getVersionPointSummary(db, evaluation.version_id);
@@ -897,8 +945,8 @@ evaluationRouter.post(
       }
 
       const db = await getDb();
-      const evalRes = await db.query<{ unit_id: number; status: string }>(
-        'SELECT unit_id, status FROM evaluations WHERE id = $1',
+      const evalRes = await db.query<{ unit_id: number; status: string; version_id: number }>(
+        'SELECT unit_id, status, version_id FROM evaluations WHERE id = $1',
         [evalId],
       );
       const evaluation = evalRes.rows[0];
@@ -917,6 +965,12 @@ evaluationRouter.post(
         if (!['not_started', 'self_assessing', 'needs_revision'].includes(evaluation.status)) {
           fs.unlinkSync(file.path);
           res.status(409).json({ error: 'Hồ sơ đã khóa chỉnh sửa, không thể tải thêm minh chứng.' });
+          return;
+        }
+        const windowCheck = await checkSelfAssessWindow(db, evaluation.version_id);
+        if (!windowCheck.allowed) {
+          fs.unlinkSync(file.path);
+          res.status(403).json({ error: windowCheck.error });
           return;
         }
       }
@@ -1000,8 +1054,9 @@ evaluationRouter.delete('/evidence/:fileId', requireAuth, async (req, res) => {
       original_name: string;
       unit_id: number;
       status: string;
+      version_id: number;
     }>(
-      `SELECT ef.stored_name, ef.original_name, e.unit_id, e.status
+      `SELECT ef.stored_name, ef.original_name, e.unit_id, e.status, e.version_id
        FROM evidence_files ef
        JOIN evaluations e ON e.id = ef.evaluation_id
        WHERE ef.id = $1`,
@@ -1020,6 +1075,11 @@ evaluationRouter.delete('/evidence/:fileId', requireAuth, async (req, res) => {
       }
       if (!['not_started', 'self_assessing', 'needs_revision'].includes(file.status)) {
         res.status(409).json({ error: 'Hồ sơ đã khóa, không thể xóa minh chứng.' });
+        return;
+      }
+      const windowCheck = await checkSelfAssessWindow(db, file.version_id);
+      if (!windowCheck.allowed) {
+        res.status(403).json({ error: windowCheck.error });
         return;
       }
     }

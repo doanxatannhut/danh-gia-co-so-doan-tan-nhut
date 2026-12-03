@@ -224,6 +224,62 @@ scorecardRouter.patch('/:id/unit-type', requireAuth, requireRoles('admin', 'revi
   }
 });
 
+// Configure Chi đoàn self-assessment time window (Admin / Reviewer)
+scorecardRouter.patch('/:id/self-assess-window', requireAuth, requireRoles('admin', 'reviewer'), async (req, res) => {
+  try {
+    const versionId = Number(req.params.id);
+    const rawStart = req.body?.self_assess_start ? String(req.body.self_assess_start).trim() : '';
+    const rawEnd = req.body?.self_assess_end ? String(req.body.self_assess_end).trim() : '';
+
+    const startDate = rawStart ? new Date(rawStart) : null;
+    const endDate = rawEnd ? new Date(rawEnd) : null;
+
+    if ((startDate && Number.isNaN(startDate.getTime())) || (endDate && Number.isNaN(endDate.getTime()))) {
+      res.status(400).json({ error: 'Định dạng thời gian tự đánh giá không hợp lệ.' });
+      return;
+    }
+    if (startDate && endDate && startDate.getTime() >= endDate.getTime()) {
+      res.status(400).json({ error: 'Thời gian kết thúc tự đánh giá phải sau thời gian bắt đầu.' });
+      return;
+    }
+
+    const db = await getDb();
+    const updated = await db.query<{
+      id: number;
+      code: string;
+      title: string;
+      self_assess_start: string | null;
+      self_assess_end: string | null;
+    }>(
+      `UPDATE scorecard_versions
+       SET self_assess_start = $1, self_assess_end = $2, updated_at = NOW()
+       WHERE id = $3
+       RETURNING id, code, title, self_assess_start, self_assess_end`,
+      [startDate ? startDate.toISOString() : null, endDate ? endDate.toISOString() : null, versionId],
+    );
+    if (updated.rows.length === 0) {
+      res.status(404).json({ error: 'Không tìm thấy phiên bản bảng điểm.' });
+      return;
+    }
+
+    await writeAuditLog({
+      user: req.user!,
+      action: 'UPDATE_SELF_ASSESS_WINDOW',
+      entityType: 'scorecard_version',
+      entityId: versionId,
+      summary:
+        startDate || endDate
+          ? `Cài đặt thời gian tự đánh giá cho ${updated.rows[0].code}: từ ${startDate ? startDate.toLocaleString('vi-VN') : 'không giới hạn'} đến ${endDate ? endDate.toLocaleString('vi-VN') : 'không giới hạn'}`
+          : `Gỡ giới hạn thời gian tự đánh giá cho ${updated.rows[0].code}`,
+    });
+
+    res.json({ version: updated.rows[0] });
+  } catch (err) {
+    console.error('Update self-assess window error:', err);
+    res.status(500).json({ error: 'Không thể cập nhật thời gian tự đánh giá.' });
+  }
+});
+
 // Delete scorecard version (Admin only)
 scorecardRouter.delete('/:id', requireAuth, requireRoles('admin', 'reviewer'), async (req, res) => {
   try {

@@ -42,6 +42,8 @@ export interface ScorecardVersion {
   supplementary_max_cap: number;
   supplementary_published: boolean;
   supplementary_published_at: string | null;
+  self_assess_start?: string | null;
+  self_assess_end?: string | null;
   published_at: string | null;
   created_at: string;
   points?: PointSummary;
@@ -209,6 +211,8 @@ export interface EvaluationDetail {
     version_year: number;
     version_period: string;
     supplementary_published: boolean;
+    self_assess_start?: string | null;
+    self_assess_end?: string | null;
   };
   points: PointSummary;
   feeLinkStatus?: FeeLinkStatus;

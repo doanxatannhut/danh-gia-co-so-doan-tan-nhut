@@ -20,6 +20,7 @@ import {
   X,
   Eye,
   ExternalLink,
+  Clock,
 } from 'lucide-react';
 import type {
   AuthUser,
@@ -205,9 +206,25 @@ export const ScoringPage: React.FC<ScoringPageProps> = ({
 
   const ev = detail.evaluation;
   const isCompleted = ev.status === 'completed';
+
+  const nowMs = Date.now();
+  const selfStartMs = ev.self_assess_start ? new Date(ev.self_assess_start).getTime() : null;
+  const selfEndMs = ev.self_assess_end ? new Date(ev.self_assess_end).getTime() : null;
+  const hasSelfAssessWindow = Boolean(
+    (selfStartMs !== null && !Number.isNaN(selfStartMs)) || (selfEndMs !== null && !Number.isNaN(selfEndMs)),
+  );
+  const selfAssessWindowState: 'open' | 'not_started' | 'expired' =
+    selfStartMs !== null && !Number.isNaN(selfStartMs) && nowMs < selfStartMs
+      ? 'not_started'
+      : selfEndMs !== null && !Number.isNaN(selfEndMs) && nowMs > selfEndMs
+        ? 'expired'
+        : 'open';
+  const isWindowBlockedForUnit = user.role === 'unit' && selfAssessWindowState !== 'open';
+
   const canSelfEdit =
     (user.role === 'unit' || user.role === 'admin') &&
-    ['not_started', 'self_assessing', 'needs_revision'].includes(ev.status);
+    ['not_started', 'self_assessing', 'needs_revision'].includes(ev.status) &&
+    !isWindowBlockedForUnit;
   const canReviewEdit =
     (user.role === 'admin' || user.role === 'reviewer') &&
     ['submitted', 'under_review', 'needs_revision'].includes(ev.status);
@@ -605,6 +622,48 @@ export const ScoringPage: React.FC<ScoringPageProps> = ({
               Thang điểm hiệu lực hiện tại là <strong>{detail.points.activeMaxScore}/100 điểm</strong> (60 điểm cố định). Phần{' '}
               <strong>40 điểm bổ sung</strong> chưa được Đoàn xã công bố nên <strong>không tính thành 0 điểm</strong> và không ảnh hưởng tỷ lệ xếp loại của đơn vị.
             </span>
+          </div>
+        )}
+
+        {/* Self-Assessment Time Window Banner */}
+        {hasSelfAssessWindow && !isCompleted && (
+          <div
+            className={`p-3.5 rounded-xl border text-xs sm:text-sm flex items-start gap-2.5 ${
+              selfAssessWindowState === 'expired'
+                ? 'bg-red-50 dark:bg-red-950/40 border-red-300 dark:border-red-800 text-red-800 dark:text-red-200'
+                : selfAssessWindowState === 'not_started'
+                  ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
+                  : 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+            }`}
+          >
+            <Clock className="w-4 h-4 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold">
+                {selfAssessWindowState === 'expired'
+                  ? 'Đã hết thời gian tự đánh giá của Chi đoàn'
+                  : selfAssessWindowState === 'not_started'
+                    ? 'Chưa đến thời gian mở tự đánh giá'
+                    : 'Thời gian tự đánh giá của Chi đoàn đang mở'}
+              </div>
+              <div className="mt-0.5 text-xs">
+                {ev.self_assess_start && (
+                  <span>
+                    Mở từ: <strong>{formatDateTime(ev.self_assess_start)}</strong>
+                  </span>
+                )}
+                {ev.self_assess_start && ev.self_assess_end && <span> • </span>}
+                {ev.self_assess_end && (
+                  <span>
+                    Hạn cuối: <strong>{formatDateTime(ev.self_assess_end)}</strong>
+                  </span>
+                )}
+                {isWindowBlockedForUnit && (
+                  <span className="block mt-1 font-medium">
+                    Chức năng tự chấm, tải minh chứng và gửi hồ sơ hiện đang tạm khóa. Vui lòng liên hệ Đoàn xã nếu cần hỗ trợ hoặc gia hạn.
+                  </span>
+                )}
+              </div>
+            </div>
           </div>
         )}
 

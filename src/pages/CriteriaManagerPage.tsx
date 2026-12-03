@@ -12,6 +12,7 @@ import {
   AlertCircle,
   X,
   ArrowLeft,
+  Clock,
 } from 'lucide-react';
 import type {
   CriteriaGroup,
@@ -37,6 +38,14 @@ interface VersionDetailResponse {
   items: CriteriaItem[];
 }
 
+function toLocalInputValue(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
   versions,
   selectedVersionId,
@@ -48,6 +57,9 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
   const [sectionTab, setSectionTab] = useState<'fixed' | 'supplementary'>('fixed');
   const [loading, setLoading] = useState(false);
   const [creatingVersion, setCreatingVersion] = useState(false);
+  const [windowStart, setWindowStart] = useState('');
+  const [windowEnd, setWindowEnd] = useState('');
+  const [savingWindow, setSavingWindow] = useState(false);
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
 
@@ -97,10 +109,44 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
     try {
       const res = await apiFetch<VersionDetailResponse>(`/api/scorecards/${id}`);
       setDetail(res);
+      setWindowStart(toLocalInputValue(res.version.self_assess_start));
+      setWindowEnd(toLocalInputValue(res.version.self_assess_end));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể tải bộ tiêu chí.');
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleSaveSelfAssessWindow(clear = false) {
+    if (!detail) return;
+    setError('');
+    const startVal = clear ? null : windowStart ? new Date(windowStart).toISOString() : null;
+    const endVal = clear ? null : windowEnd ? new Date(windowEnd).toISOString() : null;
+    if (startVal && endVal && new Date(startVal).getTime() >= new Date(endVal).getTime()) {
+      setError('Thời gian bắt đầu phải trước thời gian kết thúc.');
+      return;
+    }
+    setSavingWindow(true);
+    try {
+      await apiFetch(`/api/scorecards/${detail.version.id}/self-assess-window`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          self_assess_start: startVal,
+          self_assess_end: endVal,
+        }),
+      });
+      await loadDetail(detail.version.id);
+      onVersionsChanged();
+      showToastMsg(
+        clear
+          ? 'Đã gỡ giới hạn thời gian tự đánh giá (Chi đoàn có thể tự đánh giá bất cứ lúc nào).'
+          : 'Đã lưu thời gian tự đánh giá của Chi đoàn.',
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể lưu thời gian tự đánh giá.');
+    } finally {
+      setSavingWindow(false);
     }
   }
 
@@ -723,6 +769,92 @@ export const CriteriaManagerPage: React.FC<CriteriaManagerPageProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Self-assessment Time Window Config */}
+        {(() => {
+          const nowMs = Date.now();
+          const sMs = version.self_assess_start ? new Date(version.self_assess_start).getTime() : null;
+          const eMs = version.self_assess_end ? new Date(version.self_assess_end).getTime() : null;
+          const hasWindow = Boolean(sMs || eMs);
+          let statusLabel = 'Không giới hạn thời gian';
+          let statusClass = 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300';
+          if (hasWindow) {
+            if (sMs && nowMs < sMs) {
+              statusLabel = 'Chưa đến thời gian mở';
+              statusClass = 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200';
+            } else if (eMs && nowMs > eMs) {
+              statusLabel = 'Đã hết hạn tự đánh giá';
+              statusClass = 'bg-red-100 text-red-700 dark:bg-red-900/50 dark:text-red-200';
+            } else {
+              statusLabel = 'Đang mở tự đánh giá';
+              statusClass = 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200';
+            }
+          }
+          return (
+            <div className="p-4 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-[#005baa] dark:text-sky-400" />
+                  <span className="text-xs font-bold uppercase tracking-wide">
+                    Cài đặt thời gian tự đánh giá của Chi đoàn
+                  </span>
+                </div>
+                <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${statusClass}`}>
+                  {statusLabel}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                <div className="md:col-span-4">
+                  <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                    Thời gian mở tự đánh giá
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={windowStart}
+                    onChange={(e) => setWindowStart(e.target.value)}
+                    disabled={version.status === 'archived'}
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] text-xs"
+                  />
+                </div>
+                <div className="md:col-span-4">
+                  <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                    Hạn cuối nộp tự đánh giá
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={windowEnd}
+                    onChange={(e) => setWindowEnd(e.target.value)}
+                    disabled={version.status === 'archived'}
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] text-xs"
+                  />
+                </div>
+                <div className="md:col-span-4 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={savingWindow || version.status === 'archived'}
+                    onClick={() => handleSaveSelfAssessWindow(false)}
+                    className="px-3.5 py-2 rounded-lg bg-[#005baa] hover:bg-[#004a8c] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    {savingWindow ? 'Đang lưu...' : 'Lưu thời gian'}
+                  </button>
+                  {(hasWindow || windowStart || windowEnd) && version.status !== 'archived' && (
+                    <button
+                      type="button"
+                      disabled={savingWindow}
+                      onClick={() => handleSaveSelfAssessWindow(true)}
+                      className="px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/30 text-xs font-semibold cursor-pointer"
+                    >
+                      Gỡ giới hạn
+                    </button>
+                  )}
+                </div>
+              </div>
+              <p className="text-[11px] text-[var(--text-secondary)]">
+                Để trống cả hai ô nếu không giới hạn thời gian. Ngoài khung giờ này, Chi đoàn sẽ bị khóa tự chấm, tải minh chứng và gửi hồ sơ.
+              </p>
+            </div>
+          );
+        })()}
       </div>
 
       {error && (
