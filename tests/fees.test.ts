@@ -217,6 +217,9 @@ test('Fee Management: Full operational lifecycle + strict 3-role RBAC (Admin, CÃ
     },
   });
   assert.equal(remPost.status, 201);
+  assert.ok(remPost.json().receipt, 'Expected receipt to be auto-created on confirmed remittance');
+  assert.ok(String(remPost.json().receipt.receipt_no).startsWith('PT-2026-'));
+  assert.equal(remPost.json().remittance.receipt_no, remPost.json().receipt.receipt_no);
 
   const recRes = await request('GET', `/api/fees/reconciliation?periodId=${periodId}`, { cookie: reviewerCookie });
   assert.equal(recRes.status, 200);

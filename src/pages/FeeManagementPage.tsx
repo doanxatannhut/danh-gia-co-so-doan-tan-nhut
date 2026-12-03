@@ -5,7 +5,6 @@ import {
   BookOpen,
   Send,
   CalendarRange,
-  Scale,
   Receipt,
   FolderOpen,
   FileBarChart2,
@@ -45,7 +44,6 @@ type FeeSubTab =
   | 'collections'
   | 'remittances'
   | 'periods'
-  | 'reconciliation'
   | 'receipts'
   | 'documents'
   | 'reports';
@@ -291,7 +289,6 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
   const [collections, setCollections] = useState<CollectionTx[]>([]);
   const [remittanceSummaries, setRemittanceSummaries] = useState<UnitFeeSummary[]>([]);
   const [remittances, setRemittances] = useState<RemittanceTx[]>([]);
-  const [reconciliationRows, setReconciliationRows] = useState<UnitFeeSummary[]>([]);
   const [receipts, setReceipts] = useState<FeeReceiptItem[]>([]);
   const [documents, setDocuments] = useState<FeeDocumentItem[]>([]);
 
@@ -357,12 +354,6 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
     receiver_name: '',
     reason: '',
     receipt_date: '',
-  });
-
-  const [inspectTarget, setInspectTarget] = useState<UnitFeeSummary | null>(null);
-  const [inspectForm, setInspectForm] = useState({
-    status: 'confirmed' as 'pending' | 'matched' | 'needs_supplement' | 'confirmed',
-    reviewer_note: '',
   });
 
   const [selectedReceiptIds, setSelectedReceiptIds] = useState<number[]>([]);
@@ -448,9 +439,6 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
         );
         setRemittanceSummaries(rem.summaries);
         setRemittances(rem.remittances);
-      } else if (subTab === 'reconciliation') {
-        const rec = await apiFetch<{ rows: UnitFeeSummary[] }>(`/api/fees/reconciliation?${pParam}`);
-        setReconciliationRows(rec.rows);
       } else if (subTab === 'receipts') {
         const rc = await apiFetch<{ receipts: FeeReceiptItem[] }>(`/api/fees/receipts?${pParam}`);
         setReceipts(rc.receipts);
@@ -673,7 +661,7 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
     e.preventDefault();
     if (!selectedPeriodId) return;
     try {
-      await apiFetch('/api/fees/remittances', {
+      const res = await apiFetch<{ remittance: RemittanceTx; receipt?: FeeReceiptItem | null }>('/api/fees/remittances', {
         method: 'POST',
         body: JSON.stringify({
           period_id: selectedPeriodId,
@@ -689,8 +677,13 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
           note: remitForm.note,
         }),
       });
-      notify('ok', 'Đã ghi nhận giao dịch nộp Đoàn phí về Đoàn xã.');
       setShowRemitModal(false);
+      if (res.receipt) {
+        notify('ok', `Đã ghi nhận nộp Đoàn phí và tự động tạo phiếu thu ${res.receipt.receipt_no}.`);
+        setPreviewReceipt(res.receipt);
+      } else {
+        notify('ok', 'Đã ghi nhận giao dịch nộp Đoàn phí về Đoàn xã.');
+      }
       await loadActiveData();
     } catch (err) {
       notify('err', (err as Error).message);
@@ -704,32 +697,16 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
       if (!supplement_note.trim()) return;
     }
     try {
-      await apiFetch(`/api/fees/remittances/${id}`, {
+      const res = await apiFetch<{ ok: boolean; receipt?: FeeReceiptItem | null }>(`/api/fees/remittances/${id}`, {
         method: 'PATCH',
         body: JSON.stringify({ status, supplement_note }),
       });
-      notify('ok', status === 'confirmed' ? 'Đã xác nhận tiếp nhận tiền nộp.' : 'Đã gửi yêu cầu bổ sung chứng từ.');
-      await loadActiveData();
-    } catch (err) {
-      notify('err', (err as Error).message);
-    }
-  }
-
-  async function handleSaveInspection(e: React.FormEvent) {
-    e.preventDefault();
-    if (!inspectTarget || !selectedPeriodId) return;
-    try {
-      await apiFetch(`/api/fees/reconciliation/${inspectTarget.unit_id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          period_id: selectedPeriodId,
-          status: inspectForm.status,
-          reviewer_note: inspectForm.reviewer_note,
-          discrepancy_summary: inspectTarget.anomalies.join('; '),
-        }),
-      });
-      notify('ok', `Đã lưu kết quả đối chiếu cho ${inspectTarget.unit_name}.`);
-      setInspectTarget(null);
+      if (status === 'confirmed' && res.receipt) {
+        notify('ok', `Đã xác nhận tiếp nhận tiền nộp và tự động tạo phiếu thu ${res.receipt.receipt_no}.`);
+        setPreviewReceipt(res.receipt);
+      } else {
+        notify('ok', status === 'confirmed' ? 'Đã xác nhận tiếp nhận tiền nộp.' : 'Đã gửi yêu cầu bổ sung chứng từ.');
+      }
       await loadActiveData();
     } catch (err) {
       notify('err', (err as Error).message);
@@ -890,7 +867,6 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
     { id: 'overview', label: 'Tổng quan', icon: <LayoutGrid className="w-4 h-4" /> },
     { id: 'remittances', label: 'Sổ trích nộp Đoàn xã', icon: <Send className="w-4 h-4" /> },
     { id: 'periods', label: 'Theo dõi kỳ thu', icon: <CalendarRange className="w-4 h-4" /> },
-    { id: 'reconciliation', label: 'Kiểm tra & đối chiếu', icon: <Scale className="w-4 h-4" /> },
     { id: 'receipts', label: 'Giấy biên nhận', icon: <Receipt className="w-4 h-4" /> },
     { id: 'documents', label: 'Chứng từ', icon: <FolderOpen className="w-4 h-4" /> },
     { id: 'reports', label: 'Báo cáo thống kê', icon: <FileBarChart2 className="w-4 h-4" /> },
@@ -1993,96 +1969,7 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
               </div>
             )}
 
-            {/* ==================== TAB 5: KIỂM TRA & ĐỐI CHIẾU 3 NGUỒN ==================== */}
-            {subTab === 'reconciliation' && (
-              <div className="card-surface p-5 space-y-4">
-                <div>
-                  <h3 className="font-bold text-sm">Đối chiếu 3 nguồn: Sổ thu Chi đoàn – Sổ nộp Chi đoàn – Sổ tiếp nhận Đoàn xã</h3>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    Hệ thống tự động phát hiện thiếu giao dịch, chênh lệch số tiền, thiếu chứng từ, chưa nộp đủ và đề nghị điều chỉnh từ Chi đoàn.
-                  </p>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead>
-                      <tr className="border-b border-[var(--border-subtle)] text-left uppercase text-[var(--text-secondary)]">
-                        <th className="py-2.5 px-2">Cơ sở Đoàn</th>
-                        <th className="py-2.5 px-2 text-right">1. Sổ thu ĐV</th>
-                        <th className="py-2.5 px-2 text-right">2. Sổ nộp khai báo</th>
-                        <th className="py-2.5 px-2 text-right">3. Tiếp nhận Đoàn xã</th>
-                        <th className="py-2.5 px-2">Phát hiện tự động / Giải trình</th>
-                        <th className="py-2.5 px-2">Kết quả KT</th>
-                        <th className="py-2.5 px-2 text-right">Xử lý</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--border-subtle)]">
-                      {reconciliationRows
-                        .filter((r) => r.total_due > 0 || r.remitted_declared > 0 || Boolean(r.unit_request_note))
-                        .map((r) => (
-                          <tr key={r.unit_id} className="hover:bg-[var(--bg-subtle)]/50 align-top">
-                            <td className="py-2.5 px-2 font-medium">
-                              <div className="font-mono text-[#005baa]">{r.unit_code}</div>
-                              <div>{r.unit_name}</div>
-                            </td>
-                            <td className="py-2.5 px-2 text-right">
-                              <div>{formatVnd(r.total_collected)}</div>
-                              <div className="text-[11px] text-[var(--text-secondary)]">/ {formatVnd(r.total_due)}</div>
-                            </td>
-                            <td className="py-2.5 px-2 text-right">{formatVnd(r.remitted_declared)}</td>
-                            <td className="py-2.5 px-2 text-right font-semibold text-emerald-700 dark:text-emerald-400">
-                              {formatVnd(r.remitted_confirmed)}
-                            </td>
-                            <td className="py-2.5 px-2 space-y-1 max-w-xs">
-                              {r.anomalies.length === 0 ? (
-                                <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
-                                  <CheckCircle2 className="w-3.5 h-3.5" /> Khớp số liệu
-                                </span>
-                              ) : (
-                                r.anomalies.map((a, idx) => (
-                                  <div key={idx} className="inline-flex items-center gap-1 px-2 py-0.5 mr-1 rounded bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200 text-[11px]">
-                                    <AlertTriangle className="w-3 h-3 shrink-0" />
-                                    {a}
-                                  </div>
-                                ))
-                              )}
-                              {r.unit_request_note && (
-                                <div className="p-2 rounded bg-sky-50 dark:bg-sky-950/40 text-sky-900 dark:text-sky-200 text-[11px]">
-                                  <strong>Chi đoàn gửi:</strong> {r.unit_request_note}
-                                </div>
-                              )}
-                              {r.reviewer_note && (
-                                <div className="text-[11px] text-[var(--text-secondary)]">
-                                  <strong>Ghi chú KT:</strong> {r.reviewer_note}
-                                </div>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-2">
-                              <InspectionBadge status={r.inspection_status} />
-                            </td>
-                            <td className="py-2.5 px-2 text-right">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setInspectTarget(r);
-                                  setInspectForm({
-                                    status: r.inspection_status === 'pending' ? 'confirmed' : r.inspection_status,
-                                    reviewer_note: r.reviewer_note,
-                                  });
-                                }}
-                                className="px-2.5 py-1.5 rounded-lg bg-[#005baa] text-white font-semibold cursor-pointer"
-                              >
-                                Kiểm tra
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-
-            {/* ==================== TAB 6: PHIẾU THU CHÍNH THỨC ==================== */}
+            {/* ==================== TAB 5: PHIẾU THU CHÍNH THỨC ==================== */}
             {subTab === 'receipts' && (
               <div className="space-y-4">
                 <div className="card-surface p-4 flex flex-wrap items-center justify-between gap-3">
@@ -2299,7 +2186,6 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                       { id: 'summary', label: 'Tổng thu toàn xã & chi đoàn' },
                       { id: 'unpaid', label: `ĐV chưa đóng (${allUnpaidMembers.length})` },
                       { id: 'remit', label: 'Tình hình nộp về Đoàn xã' },
-                      { id: 'inspection', label: 'Kết quả kiểm tra' },
                     ].map((btn) => (
                       <button
                         key={btn.id}
@@ -2898,54 +2784,15 @@ export const FeeManagementPage: React.FC<Props> = ({ user }) => {
                   </select>
                 </div>
               </div>
+              <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                Khi chọn <strong>Xác nhận đã tiếp nhận</strong>, hệ thống sẽ tự động tạo Giấy biên nhận (Biểu mẫu số 08) ngay sau khi lưu.
+              </p>
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setShowRemitModal(false)} className="px-3 py-2 rounded-lg border border-[var(--border-color)] cursor-pointer">
                   Hủy
                 </button>
                 <button type="submit" className="px-4 py-2 rounded-lg bg-[#005baa] text-white font-semibold cursor-pointer">
-                  Lưu sổ nộp
-                </button>
-              </div>
-            </form>
-          </Modal>
-        )}
-
-        {inspectTarget && (
-          <Modal title={`Kiểm tra đối chiếu – ${inspectTarget.unit_name}`} onClose={() => setInspectTarget(null)}>
-            <form onSubmit={handleSaveInspection} className="space-y-3 text-xs">
-              <div className="p-3 rounded-lg bg-[var(--bg-subtle)] space-y-1">
-                <div>Sổ thu Chi đoàn: <strong>{formatVnd(inspectTarget.total_collected)}</strong> / {formatVnd(inspectTarget.total_due)}</div>
-                <div>Phải nộp Đoàn xã ({inspectTarget.remittance_rate}%): <strong>{formatVnd(inspectTarget.remittance_due)}</strong></div>
-                <div>Đã tiếp nhận tại Đoàn xã: <strong>{formatVnd(inspectTarget.remitted_confirmed)}</strong></div>
-              </div>
-              <div>
-                <label className="font-semibold block mb-1">Kết luận kiểm tra</label>
-                <select
-                  value={inspectForm.status}
-                  onChange={(e) => setInspectForm({ ...inspectForm, status: e.target.value as typeof inspectForm.status })}
-                  className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
-                >
-                  <option value="matched">Khớp số liệu</option>
-                  <option value="confirmed">Đã xác nhận hoàn thành</option>
-                  <option value="needs_supplement">Yêu cầu bổ sung chứng từ / điều chỉnh</option>
-                  <option value="pending">Chờ kiểm tra lại</option>
-                </select>
-              </div>
-              <div>
-                <label className="font-semibold block mb-1">Ghi chú / Yêu cầu của Cán bộ Đoàn xã</label>
-                <textarea
-                  rows={3}
-                  value={inspectForm.reviewer_note}
-                  onChange={(e) => setInspectForm({ ...inspectForm, reviewer_note: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)]"
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setInspectTarget(null)} className="px-3 py-2 rounded-lg border border-[var(--border-color)] cursor-pointer">
-                  Hủy
-                </button>
-                <button type="submit" className="px-4 py-2 rounded-lg bg-[#005baa] text-white font-semibold cursor-pointer">
-                  Lưu kết quả
+                  Lưu sổ nộp & Tạo phiếu thu
                 </button>
               </div>
             </form>

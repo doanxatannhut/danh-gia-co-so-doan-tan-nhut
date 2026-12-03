@@ -1378,6 +1378,102 @@ feeRouter.get('/remittances', requireAuth, requireRoles('admin', 'reviewer'), as
   }
 });
 
+async function issueReceiptForRemittance(
+  db: Awaited<ReturnType<typeof getDb>>,
+  remittanceId: number,
+  user: { id: number; full_name: string; role: 'admin' | 'reviewer' | 'unit' },
+): Promise<Record<string, unknown> | null> {
+  const exist = await db.query(
+    `SELECT fr.*, u.code AS unit_code, u.name AS unit_name, p.name AS period_name
+     FROM fee_receipts fr
+     JOIN units u ON u.id = fr.unit_id
+     JOIN fee_periods p ON p.id = fr.period_id
+     WHERE fr.source_type = 'remittance' AND fr.source_id = $1`,
+    [remittanceId],
+  );
+  if (exist.rows.length > 0) {
+    return { ...exist.rows[0], amount: Number(exist.rows[0].amount) };
+  }
+
+  const rRes = await db.query<{
+    period_id: number;
+    unit_id: number;
+    amount: string;
+    remitted_date: string;
+    status: string;
+    payer_name: string;
+    payer_cccd: string;
+    payer_cccd_date: string;
+    receiver_name: string;
+    unit_code: string;
+    unit_name: string;
+    period_name: string;
+  }>(
+    `SELECT r.period_id, r.unit_id, r.amount::text, r.remitted_date, r.status,
+            r.payer_name, r.payer_cccd, r.payer_cccd_date, r.receiver_name,
+            u.code AS unit_code, u.name AS unit_name, p.name AS period_name
+     FROM fee_remittances r
+     JOIN units u ON u.id = r.unit_id
+     JOIN fee_periods p ON p.id = r.period_id
+     WHERE r.id = $1`,
+    [remittanceId],
+  );
+  const r = rRes.rows[0];
+  if (!r || r.status !== 'confirmed') return null;
+
+  const amount = Number(r.amount);
+  const payerName = r.payer_name || `Đại diện ${r.unit_name}`;
+  const payerAddress = r.unit_name;
+  const payerCccd = r.payer_cccd || '';
+  const payerCccdDate = r.payer_cccd_date || '';
+  const receiverName = r.receiver_name || user.full_name;
+  const reason = `Trích nộp đoàn phí – ${r.period_name}`;
+  const receiptDate = r.remitted_date;
+
+  const cntRes = await db.query<{ cnt: string }>('SELECT COUNT(*)::text AS cnt FROM fee_receipts');
+  const seq = String(Number(cntRes.rows[0]?.cnt ?? 0) + 1).padStart(4, '0');
+  const receiptNo = `PT-${receiptDate.slice(0, 4)}-${seq}-${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
+  const amountInWords = numberToVietnameseWords(amount);
+
+  const inserted = await db.query(
+    `INSERT INTO fee_receipts
+      (receipt_no, source_type, source_id, period_id, unit_id, payer_name, payer_address, payer_cccd, payer_cccd_date, receiver_name, reason, amount, amount_in_words, receipt_date, created_by)
+     VALUES ($1, 'remittance', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING *`,
+    [
+      receiptNo,
+      remittanceId,
+      r.period_id,
+      r.unit_id,
+      payerName,
+      payerAddress,
+      payerCccd,
+      payerCccdDate,
+      receiverName,
+      reason,
+      amount,
+      amountInWords,
+      receiptDate,
+      user.id,
+    ],
+  );
+
+  await writeAuditLog({
+    user,
+    action: 'ISSUE_FEE_RECEIPT',
+    entityType: 'fee_receipt',
+    entityId: String(inserted.rows[0].id),
+    summary: `Tự động phát hành giấy biên nhận ${receiptNo} (${formatVnd(amount)}) – ${payerName}`,
+  });
+
+  return {
+    ...inserted.rows[0],
+    amount: Number(inserted.rows[0].amount),
+    unit_code: r.unit_code,
+    unit_name: r.unit_name,
+    period_name: r.period_name,
+  };
+}
+
 feeRouter.post('/remittances', requireAuth, requireRoles('admin', 'reviewer'), async (req, res) => {
   try {
     const periodId = Number(req.body?.period_id);
@@ -1389,7 +1485,7 @@ feeRouter.post('/remittances', requireAuth, requireRoles('admin', 'reviewer'), a
     const payerCccd = String(req.body?.payer_cccd ?? '').trim();
     const payerCccdDate = String(req.body?.payer_cccd_date ?? '').trim();
     const receiverName = String(req.body?.receiver_name || req.user!.full_name).trim();
-    const status = req.body?.status === 'confirmed' ? 'confirmed' : 'pending_confirm';
+    const status = req.body?.status === 'pending_confirm' ? 'pending_confirm' : 'confirmed';
     const note = String(req.body?.note ?? '').trim();
 
     if (!periodId || !unitId || Number.isNaN(amount) || amount <= 0) {
@@ -1430,7 +1526,19 @@ feeRouter.post('/remittances', requireAuth, requireRoles('admin', 'reviewer'), a
       summary: `Ghi nhận sổ nộp ${txCode} của đơn vị #${unitId}: ${formatVnd(amount)} (${status})`,
     });
 
-    res.status(201).json({ remittance: { ...inserted.rows[0], amount: Number(inserted.rows[0].amount) } });
+    let receipt: Record<string, unknown> | null = null;
+    if (status === 'confirmed') {
+      receipt = await issueReceiptForRemittance(db, Number(inserted.rows[0].id), req.user!);
+    }
+
+    res.status(201).json({
+      remittance: {
+        ...inserted.rows[0],
+        amount: Number(inserted.rows[0].amount),
+        receipt_no: (receipt?.receipt_no as string | undefined) ?? null,
+      },
+      receipt,
+    });
   } catch (err) {
     console.error('Create remittance error:', err);
     res.status(500).json({ error: 'Không thể ghi nhận giao dịch nộp Đoàn phí.' });
@@ -1471,7 +1579,12 @@ feeRouter.patch('/remittances/:id', requireAuth, requireRoles('admin', 'reviewer
       summary: `Cập nhật giao dịch nộp ${curRes.rows[0].tx_code} → "${status}"${supplementNote ? ` (${supplementNote})` : ''}`,
     });
 
-    res.json({ ok: true });
+    let receipt: Record<string, unknown> | null = null;
+    if (status === 'confirmed') {
+      receipt = await issueReceiptForRemittance(db, id, req.user!);
+    }
+
+    res.json({ ok: true, receipt });
   } catch (err) {
     console.error('Update remittance error:', err);
     res.status(500).json({ error: 'Không thể cập nhật giao dịch nộp.' });
