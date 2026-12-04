@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: danh-gia-co-so-doan-tan-nhut
+    name: tuoitretannhut
     runtime: docker
     plan: free
     region: singapore
