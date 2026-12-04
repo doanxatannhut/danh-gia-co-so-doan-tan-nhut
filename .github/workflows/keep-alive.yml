@@ -11,5 +11,5 @@ jobs:
     steps:
       - name: Ping /api/health
         run: |
-          curl -fsS --retry 2 --max-time 60 https://danh-gia-co-so-doan-tan-nhut.onrender.com/api/health
+          curl -fsS --retry 2 --max-time 60 https://tuoitretannhut.onrender.com/api/health
           echo ""
